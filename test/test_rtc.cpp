@@ -461,7 +461,8 @@ void test_offer_creation_failure()
 		TEST_CHECK(offers.empty());
 		success = true;
 	});
-	if (!success) run_test();
+	if (!success)
+		run_test();
 	TEST_EQUAL(callbacks, 1);
 	sig->close();
 }
@@ -493,7 +494,8 @@ void test_offer_udp_port_exhaustion_recovery()
 		TEST_CHECK(offers.empty());
 		success = true;
 	});
-	if (!success) run_test();
+	if (!success)
+		run_test();
 	TEST_EQUAL(callbacks, 1);
 
 	occupied.close();
@@ -504,7 +506,8 @@ void test_offer_udp_port_exhaustion_recovery()
 		TEST_EQUAL(int(offers.size()), 1);
 		success = true;
 	});
-	if (!success) run_test();
+	if (!success)
+		run_test();
 	TEST_EQUAL(callbacks, 2);
 	sig->close();
 }
