@@ -31,6 +31,9 @@ see LICENSE file.
 #include <chrono>
 #include <numeric>
 #include <algorithm>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 #include <random>
 
 #include <cstdio>
@@ -93,7 +96,8 @@ void run_test() {
 		// restart() requires stopped() == true; outstanding per-connection
 		// timers mean that isn't always the case, so check rather than
 		// calling it unconditionally
-		if (io_context.stopped()) io_context.restart();
+		if (io_context.stopped())
+			io_context.restart();
 		io_context.run_one_until(end_time);
 	}
 	while (!success && clock_type::now() < end_time);
@@ -144,10 +148,14 @@ void test_connectivity()
 	time_point const start_time = clock_type::now();
 
 	session_mock ses1(io_context);
-	aux::torrent tor1(ses1, false, parse_magnet_uri("magnet:?xt=urn:btih:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
+	aux::torrent tor1(ses1,
+		false,
+		parse_magnet_uri("magnet:?xt=urn:btih:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
 
 	session_mock ses2(io_context);
-	aux::torrent tor2(ses2, false, parse_magnet_uri("magnet:?xt=urn:btih:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
+	aux::torrent tor2(ses2,
+		false,
+		parse_magnet_uri("magnet:?xt=urn:btih:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
 
 	std::shared_ptr<rtc_signaling> sig1, sig2;
 	rtc_stream_init init1, init2;
@@ -166,7 +174,8 @@ void test_connectivity()
 
 		std::cout << "Signaling 1: Generated " << int(offers.size()) << " offer(s)" << std::endl;
 		TEST_EQUAL(int(offers.size()), 1);
-		if (offers.empty()) return;
+		if (offers.empty())
+			return;
 
 		rtc_offer offer = offers[0];
 		offer.answer_callback = answer_callback;
@@ -225,10 +234,14 @@ void test_stream()
 	time_point const start_time = clock_type::now();
 
 	session_mock ses1(io_context);
-	aux::torrent tor1(ses1, false, parse_magnet_uri("magnet:?xt=urn:btih:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
+	aux::torrent tor1(ses1,
+		false,
+		parse_magnet_uri("magnet:?xt=urn:btih:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
 
 	session_mock ses2(io_context);
-	aux::torrent tor2(ses2, false, parse_magnet_uri("magnet:?xt=urn:btih:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
+	aux::torrent tor2(ses2,
+		false,
+		parse_magnet_uri("magnet:?xt=urn:btih:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
 
 	std::shared_ptr<rtc_signaling> sig1, sig2;
 	std::shared_ptr<rtc_stream> stream1, stream2;
@@ -256,7 +269,8 @@ void test_stream()
 
 		std::cout << "Signaling 1: Generated " << int(offers.size()) << " offer(s)" << std::endl;
 		TEST_EQUAL(int(offers.size()), 1);
-		if (offers.empty()) return;
+		if (offers.empty())
+			return;
 
 		rtc_offer offer = offers[0];
 		offer.answer_callback = answer_callback;
@@ -343,6 +357,103 @@ void test_stream()
 	if (stream2)
 		stream2->close();
 
+	sig1->close();
+	sig2->close();
+}
+
+// A stalled RTC backend operation must not prevent the tracker I/O context
+// from servicing unrelated work.
+void test_remote_offer_does_not_block_io_context()
+{
+	time_point const start_time = clock_type::now();
+
+	session_mock ses1(io_context);
+	aux::torrent tor1(ses1,
+		false,
+		parse_magnet_uri("magnet:?xt=urn:btih:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
+	session_mock ses2(io_context);
+	aux::torrent tor2(ses2,
+		false,
+		parse_magnet_uri("magnet:?xt=urn:btih:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
+
+	std::shared_ptr<rtc_signaling> sig1, sig2;
+	std::mutex mutex;
+	std::condition_variable condition;
+	bool offer_processing_entered = false;
+	bool release_offer_processing = false;
+	bool io_context_responsive = false;
+	bool answer_received = false;
+
+	rtc_signaling::set_offer_processing_hook_for_test([&] {
+		std::unique_lock<std::mutex> lock(mutex);
+		offer_processing_entered = true;
+		condition.notify_all();
+		condition.wait(lock, [&] { return release_offer_processing; });
+	});
+
+	auto answer_callback = [&](peer_id const&, rtc_answer const&) {
+		std::lock_guard<std::mutex> lock(mutex);
+		answer_received = true;
+		condition.notify_all();
+	};
+
+	auto offers_handler = [&](error_code const& ec, std::vector<rtc_offer> offers) {
+		TEST_CHECK(!ec);
+		TEST_EQUAL(int(offers.size()), 1);
+		if (offers.empty())
+			return;
+		auto offer = offers.front();
+		offer.answer_callback = answer_callback;
+		sig2->process_offer(offer);
+	};
+
+	sig1 = std::make_shared<rtc_signaling>(io_context, &tor1, [](rtc_stream_init) {});
+	sig2 = std::make_shared<rtc_signaling>(io_context, &tor2, [](rtc_stream_init) {});
+	if (io_context.stopped())
+		io_context.restart();
+	auto work = boost::asio::make_work_guard(io_context);
+
+	post(io_context, [&] { sig1->generate_offers(1, offers_handler); });
+
+	auto pump_until = [&](auto predicate, std::chrono::seconds timeout) {
+		auto const deadline = clock_type::now() + timeout;
+		while (clock_type::now() < deadline)
+		{
+			{
+				std::lock_guard<std::mutex> lock(mutex);
+				if (predicate())
+					return true;
+			}
+			io_context.run_one_until(std::min(deadline, clock_type::now() + 10ms));
+		}
+		std::lock_guard<std::mutex> lock(mutex);
+		return predicate();
+	};
+
+	bool const entered = pump_until([&] { return offer_processing_entered; }, 30s);
+	TEST_CHECK(entered);
+
+	post(io_context, [&] {
+		std::lock_guard<std::mutex> lock(mutex);
+		io_context_responsive = true;
+		condition.notify_all();
+	});
+	bool const responsive = pump_until([&] { return io_context_responsive; }, 2s);
+	TEST_CHECK(responsive);
+
+	{
+		std::lock_guard<std::mutex> lock(mutex);
+		release_offer_processing = true;
+		condition.notify_all();
+	}
+	bool const answered = pump_until([&] { return answer_received; }, 30s);
+	TEST_CHECK(answered);
+
+	rtc_signaling::set_offer_processing_hook_for_test({});
+	work.reset();
+
+	ses1.print_alerts(start_time);
+	ses2.print_alerts(start_time);
 	sig1->close();
 	sig2->close();
 }
@@ -446,6 +557,10 @@ TORRENT_TEST(signaling_offers) { test_offers(); }
 TORRENT_TEST(signaling_connectivity) { test_connectivity(); }
 TORRENT_TEST(signaling_stream) { test_stream(); }
 TORRENT_TEST(write_exact_chunk_boundary) { test_write_exact_chunk_boundary(); }
+TORRENT_TEST(remote_offer_does_not_block_io_context)
+{
+	test_remote_offer_does_not_block_io_context();
+}
 #else
 TORRENT_TEST(disabled) {}
 #endif // TORRENT_USE_RTC

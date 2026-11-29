@@ -19,6 +19,8 @@ jobs:
       permissions:
          contents: read
          checks: write
+      env:
+         BENCHER_API_KEY: ${{ secrets.BENCHER_API_KEY }}
 
       steps:
       - name: checkout
@@ -59,11 +61,12 @@ jobs:
           python3 run_bencher.py --primary primary.json --details details.json
 
       - name: track benchmarks
+        if: env.BENCHER_API_KEY != ''
         run: |
           cd tools
           bencher run \
             --project libtorrent \
-            --key '${{ secrets.BENCHER_API_KEY }}' \
+            --key "$BENCHER_API_KEY" \
             --branch '${{ github.ref_name }}' \
             --testbed ubuntu-24.04 \
             --threshold-measure cycles \
@@ -79,11 +82,12 @@ jobs:
       # reporting these to GitHub as well would exceed the size limit of a
       # GitHub check, and they don't have thresholds
       - name: upload detailed counters
+        if: env.BENCHER_API_KEY != ''
         run: |
           cd tools
           bencher run \
             --project libtorrent \
-            --key '${{ secrets.BENCHER_API_KEY }}' \
+            --key "$BENCHER_API_KEY" \
             --branch '${{ github.ref_name }}' \
             --testbed ubuntu-24.04 \
             --adapter json \
@@ -104,6 +108,8 @@ jobs:
          contents: read
          checks: write
          pull-requests: write
+      env:
+         BENCHER_API_KEY: ${{ secrets.BENCHER_API_KEY }}
 
       steps:
       - name: checkout
@@ -144,11 +150,12 @@ jobs:
           python3 run_bencher.py --primary primary.json --details details.json
 
       - name: track benchmarks
+        if: env.BENCHER_API_KEY != ''
         run: |
           cd tools
           bencher run \
             --project libtorrent \
-            --key '${{ secrets.BENCHER_API_KEY }}' \
+            --key "$BENCHER_API_KEY" \
             --branch '${{ github.head_ref }}' \
             --start-point '${{ github.base_ref }}' \
             --start-point-hash '${{ github.event.pull_request.base.sha }}' \
@@ -162,11 +169,12 @@ jobs:
       # the branch was already reset to its start point by the previous step,
       # resetting it again would discard that step's report
       - name: upload detailed counters
+        if: env.BENCHER_API_KEY != ''
         run: |
           cd tools
           bencher run \
             --project libtorrent \
-            --key '${{ secrets.BENCHER_API_KEY }}' \
+            --key "$BENCHER_API_KEY" \
             --branch '${{ github.head_ref }}' \
             --testbed ubuntu-24.04 \
             --adapter json \

@@ -30,6 +30,9 @@ see LICENSE file.
 #include <utility>
 #include <sstream>
 #include <mutex>
+#include <atomic>
+#include <boost/asio/post.hpp>
+#include <boost/asio/thread_pool.hpp>
 
 // Enable this to pass libdatachannel log to the last created session
 #define DEBUG_RTC 0
@@ -40,6 +43,64 @@ namespace aux {
 namespace errc = boost::system::errc;
 
 namespace {
+
+constexpr int max_pending_remote_offers = 16;
+
+std::atomic<int> pending_remote_offers{0};
+#ifdef TORRENT_EXPORT_EXTRA
+std::mutex offer_processing_hook_mutex;
+std::function<void()> offer_processing_hook;
+#endif
+
+boost::asio::thread_pool& remote_offer_pool()
+{
+	// This pool is intentionally process-lifetime. A blocked RTC operation
+	// must not make its destructor join during session shutdown.
+	static auto* pool = new boost::asio::thread_pool(2);
+	return *pool;
+}
+
+bool post_remote_offer(std::function<void()> task)
+{
+	int const pending = pending_remote_offers.fetch_add(1, std::memory_order_relaxed);
+	if (pending >= max_pending_remote_offers)
+	{
+		pending_remote_offers.fetch_sub(1, std::memory_order_relaxed);
+		return false;
+	}
+
+	try
+	{
+		boost::asio::post(remote_offer_pool(), [queued_task = std::move(task)]() mutable {
+			try
+			{
+				queued_task();
+			}
+			catch (...)
+			{}
+			pending_remote_offers.fetch_sub(1, std::memory_order_relaxed);
+		});
+	}
+	catch (...)
+	{
+		pending_remote_offers.fetch_sub(1, std::memory_order_relaxed);
+		return false;
+	}
+	return true;
+}
+
+#ifdef TORRENT_EXPORT_EXTRA
+void run_offer_processing_hook()
+{
+	std::function<void()> hook;
+	{
+		std::lock_guard<std::mutex> lock(offer_processing_hook_mutex);
+		hook = offer_processing_hook;
+	}
+	if (hook)
+		hook();
+}
+#endif
 
 template <class T> std::weak_ptr<T> make_weak_ptr(std::shared_ptr<T> ptr) { return ptr; }
 
@@ -167,7 +228,8 @@ void rtc_signaling::generate_offers(int count, offers_handler handler)
 			(error_code const& ec, std::string sdp)
 		{
 			auto self = weak_this.lock();
-			if (!self) return;
+			if (!self)
+				return;
 
 			auto& io_context = self->m_io_context;
 			rtc_offer offer{std::move(offer_id), std::move(pid), std::move(sdp), {}};
@@ -246,25 +308,66 @@ void rtc_signaling::process_offer(rtc_offer const& offer)
 	conn.incoming = true;
 	++m_num_incoming_connections;
 
-	try
-	{
-		conn.peer_connection->setRemoteDescription({offer.sdp, "offer"});
-	}
-	catch (std::exception const& e)
-	{
-		TORRENT_UNUSED(e);
-#ifndef TORRENT_DISABLE_LOGGING
-		debug_log("*** Failed to set remote RTC offer: %s", e.what());
+	auto const weak_pc = make_weak_ptr(conn.peer_connection);
+	auto const weak_this = weak_from_this();
+	auto const offer_id = offer.id;
+	if (!post_remote_offer([weak_this, weak_pc, offer_id, sdp = offer.sdp]() mutable {
+			auto pc = weak_pc.lock();
+			if (!pc)
+				return;
+			error_code ec;
+			std::string error;
+			try
+			{
+#ifdef TORRENT_EXPORT_EXTRA
+				run_offer_processing_hook();
 #endif
-		auto const it = m_connections.find(offer.id);
-		if (it != m_connections.end())
-		{
-			TORRENT_ASSERT(it->second.incoming);
-			--m_num_incoming_connections;
-			m_connections.erase(it);
-		}
+				pc->setRemoteDescription({std::move(sdp), "offer"});
+			}
+			catch (std::exception const& e)
+			{
+				error = e.what();
+				ec = boost::asio::error::operation_aborted;
+			}
+			catch (...)
+			{
+				error = "unknown exception";
+				ec = boost::asio::error::operation_aborted;
+			}
+
+			if (!ec)
+				return;
+			auto self = weak_this.lock();
+			if (!self)
+				return;
+			post(self->m_io_context, [self, offer_id, offer_error = std::move(error)] {
+#ifndef TORRENT_DISABLE_LOGGING
+				self->debug_log("*** Failed to set remote RTC offer: %s", offer_error.c_str());
+#endif
+				auto const it = self->m_connections.find(offer_id);
+				if (it == self->m_connections.end())
+					return;
+				TORRENT_ASSERT(it->second.incoming);
+				--self->m_num_incoming_connections;
+				self->m_connections.erase(it);
+			});
+		}))
+	{
+		--m_num_incoming_connections;
+		m_connections.erase(offer.id);
+#ifndef TORRENT_DISABLE_LOGGING
+		debug_log("*** RTC signaling rejected offer: processing capacity reached");
+#endif
 	}
 }
+
+#ifdef TORRENT_EXPORT_EXTRA
+void rtc_signaling::set_offer_processing_hook_for_test(std::function<void()> hook)
+{
+	std::lock_guard<std::mutex> lock(offer_processing_hook_mutex);
+	offer_processing_hook = std::move(hook);
+}
+#endif
 
 void rtc_signaling::process_answer(rtc_answer const& answer)
 {

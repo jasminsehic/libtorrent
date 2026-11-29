@@ -89,6 +89,9 @@ struct TORRENT_EXTRA_EXPORT rtc_signaling final : std::enable_shared_from_this<r
 	void generate_offers(int count, offers_handler handler);
 	void process_offer(rtc_offer const& offer);
 	void process_answer(rtc_answer const& answer);
+#ifdef TORRENT_EXPORT_EXTRA
+	static void set_offer_processing_hook_for_test(std::function<void()> hook);
+#endif
 
 #ifndef TORRENT_DISABLE_LOGGING
 	bool should_log() const;

@@ -28,7 +28,10 @@ jobs:
         id: config
         run: |
           case "${{ github.base_ref }}" in
-            RC_2_1) echo "baseline=v2.1.0" >>"$GITHUB_OUTPUT" ;;
+            RC_2_1)
+              echo "baseline=v2.1.0" >>"$GITHUB_OUTPUT"
+              echo "baseline_ref=578e06824c3546f3371ab43967ab288a7e253eca" >>"$GITHUB_OUTPUT"
+              ;;
           esac
 
       # the baseline is a fixed release tag -- there's only ever one build of
@@ -46,7 +49,7 @@ jobs:
         if: steps.config.outputs.baseline != '' && steps.cache-baseline.outputs.cache-hit != 'true'
         uses: actions/checkout@v6
         with:
-           ref: ${{ steps.config.outputs.baseline }}
+           ref: ${{ steps.config.outputs.baseline_ref || steps.config.outputs.baseline }}
            path: baseline
            fetch-depth: 1
            filter: tree:0
