@@ -1,49 +1,25 @@
 diff --git a/Jamfile b/Jamfile
 --- a/Jamfile
 +++ b/Jamfile
-@@ -114,9 +114,13 @@ rule make_libusrsctp_msvc ( targets * : sources * : properties * )
- 	local ADDRESS_MODEL = [ feature.get-values <address-model> : $(properties) ] ;
- 	local ARCH = x64 ;
- 	if $(ADDRESS_MODEL) = 32
- 	{ ARCH = Win32 ; }
- 	ARCH on $(targets) = $(ARCH) ;
+@@ -120,1 +120,5 @@ rule make_libusrsctp_msvc ( targets * : sources * : properties * )
  	BUILD_DIR on $(targets) = "build-$(ARCH)-$(VARIANT)" ;
 +	local CONFIG = Release ;
 +	if $(VARIANT) = debug
 +	{ CONFIG = Debug ; }
 +	CONFIG on $(targets) = $(CONFIG) ;
- }
- actions make_libusrsctp_msvc
- {
-@@ -127,6 +131,6 @@ actions make_libusrsctp_msvc
-     cd $(BUILD_DIR)
-     cmake -G "Visual Studio 17 2022" -A $(ARCH) -Dsctp_werror=0 -Dsctp_build_shared_lib=0 -Dsctp_build_programs=0 -Dsctp_inet=0 -Dsctp_inet6=0 ..
--    msbuild usrsctplib.sln /property:Configuration=$(VARIANT)
-+    msbuild usrsctplib.sln /property:Configuration=$(CONFIG) /property:Platform=$(ARCH)
+@@ -129,3 +133,3 @@ actions make_libusrsctp_msvc
+     msbuild usrsctplib.sln /property:Configuration=$(VARIANT)
      cd %OLDD%
 -    cp $(CWD)/deps/usrsctp/$(BUILD_DIR)/usrsctplib/Release/usrsctp.lib $(<)
 +    cp $(CWD)/deps/usrsctp/$(BUILD_DIR)/usrsctplib/$(CONFIG)/usrsctp.lib $(<)
- }
-@@ -176,8 +180,13 @@ rule make_libjuice_msvc ( targets * : sources * : properties * )
- 	local ADDRESS_MODEL = [ feature.get-values <address-model> : $(properties) ] ;
- 	local ARCH = x64 ;
- 	if $(ADDRESS_MODEL) = 32
- 	{ ARCH = Win32 ; }
+@@ -180,1 +184,5 @@ rule make_libjuice_msvc ( targets * : sources * : properties * )
  	ARCH on $(targets) = $(ARCH) ;
 +	local CONFIG = Release ;
 +	if $(VARIANT) = debug
 +	{ CONFIG = Debug ; }
 +	CONFIG on $(targets) = $(CONFIG) ;
-+
- 	if <gnutls>on in $(properties)
- 	{
- 		BUILD_DIR on $(targets) += "build-gnutls-$(ARCH)-$(VARIANT)" ;
-@@ -198,6 +207,6 @@ actions make_libjuice_msvc
-     cd $(BUILD_DIR)
-     cmake -G "Visual Studio 17 2022" -A $(ARCH) $(CMAKEOPTS) ..
--    msbuild libjuice.sln /property:Configuration=$(VARIANT)
-+    msbuild libjuice.sln /property:Configuration=$(CONFIG) /property:Platform=$(ARCH)
+@@ -200,3 +208,3 @@ actions make_libjuice_msvc
+     msbuild libjuice.sln /property:Configuration=$(VARIANT)
      cd %OLDD%
 -    cp $(CWD)/deps/libjuice/$(BUILD_DIR)/Release/juice-static.lib $(<)
 +    cp $(CWD)/deps/libjuice/$(BUILD_DIR)/$(CONFIG)/juice-static.lib $(<)
- }
