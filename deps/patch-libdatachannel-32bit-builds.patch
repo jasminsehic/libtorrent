@@ -16,7 +16,7 @@ diff --git a/Jamfile b/Jamfile
 +	if $(VARIANT) = debug
 +	{ CONFIG = Debug ; }
 +	CONFIG on $(targets) = $(CONFIG) ;
-@@ -200,3 +209,3 @@ actions make_libjuice_msvc
+@@ -200,3 +208,3 @@ actions make_libjuice_msvc
      msbuild libjuice.sln /property:Configuration=$(VARIANT)
      cd %OLDD%
 -    cp $(CWD)/deps/libjuice/$(BUILD_DIR)/Release/juice-static.lib $(<)
