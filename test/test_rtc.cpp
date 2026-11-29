@@ -379,32 +379,32 @@ void test_remote_offer_does_not_block_io_context()
 	std::shared_ptr<rtc_signaling> sig1, sig2;
 	std::mutex mutex;
 	std::condition_variable condition;
-	bool offer_processing_entered = false;
+	int offer_processing_entered = 0;
 	bool release_offer_processing = false;
 	bool io_context_responsive = false;
-	bool answer_received = false;
+	int answers_received = 0;
 
 	rtc_signaling::set_offer_processing_hook_for_test([&] {
 		std::unique_lock<std::mutex> lock(mutex);
-		offer_processing_entered = true;
+		++offer_processing_entered;
 		condition.notify_all();
 		condition.wait(lock, [&] { return release_offer_processing; });
 	});
 
 	auto answer_callback = [&](peer_id const&, rtc_answer const&) {
 		std::lock_guard<std::mutex> lock(mutex);
-		answer_received = true;
+		++answers_received;
 		condition.notify_all();
 	};
 
 	auto offers_handler = [&](error_code const& ec, std::vector<rtc_offer> offers) {
 		TEST_CHECK(!ec);
-		TEST_EQUAL(int(offers.size()), 1);
-		if (offers.empty())
-			return;
-		auto offer = offers.front();
-		offer.answer_callback = answer_callback;
-		sig2->process_offer(offer);
+		TEST_EQUAL(int(offers.size()), 2);
+		for (auto offer : offers)
+		{
+			offer.answer_callback = answer_callback;
+			sig2->process_offer(offer);
+		}
 	};
 
 	sig1 = std::make_shared<rtc_signaling>(io_context, &tor1, [](rtc_stream_init) {});
@@ -413,7 +413,7 @@ void test_remote_offer_does_not_block_io_context()
 		io_context.restart();
 	auto work = boost::asio::make_work_guard(io_context);
 
-	post(io_context, [&] { sig1->generate_offers(1, offers_handler); });
+	post(io_context, [&] { sig1->generate_offers(2, offers_handler); });
 
 	auto pump_until = [&](auto predicate, std::chrono::seconds timeout) {
 		auto const deadline = clock_type::now() + timeout;
@@ -430,7 +430,7 @@ void test_remote_offer_does_not_block_io_context()
 		return predicate();
 	};
 
-	bool const entered = pump_until([&] { return offer_processing_entered; }, 30s);
+	bool const entered = pump_until([&] { return offer_processing_entered == 2; }, 30s);
 	TEST_CHECK(entered);
 
 	post(io_context, [&] {
@@ -446,7 +446,7 @@ void test_remote_offer_does_not_block_io_context()
 		release_offer_processing = true;
 		condition.notify_all();
 	}
-	bool const answered = pump_until([&] { return answer_received; }, 30s);
+	bool const answered = pump_until([&] { return answers_received == 2; }, 30s);
 	TEST_CHECK(answered);
 
 	rtc_signaling::set_offer_processing_hook_for_test({});
