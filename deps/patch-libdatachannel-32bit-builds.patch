@@ -1,8 +1,7 @@
 diff --git a/Jamfile b/Jamfile
 --- a/Jamfile
 +++ b/Jamfile
-@@ -120,1 +120,5 @@ rule make_libusrsctp_msvc ( targets * : sources * : properties * )
- 	BUILD_DIR on $(targets) = "build-$(ARCH)-$(VARIANT)" ;
+@@ -120,0 +121,4 @@
 +	local CONFIG = Release ;
 +	if $(VARIANT) = debug
 +	{ CONFIG = Debug ; }
@@ -12,13 +11,12 @@ diff --git a/Jamfile b/Jamfile
      cd %OLDD%
 -    cp $(CWD)/deps/usrsctp/$(BUILD_DIR)/usrsctplib/Release/usrsctp.lib $(<)
 +    cp $(CWD)/deps/usrsctp/$(BUILD_DIR)/usrsctplib/$(CONFIG)/usrsctp.lib $(<)
-@@ -180,1 +184,5 @@ rule make_libjuice_msvc ( targets * : sources * : properties * )
- 	ARCH on $(targets) = $(ARCH) ;
+@@ -180,0 +185,4 @@
 +	local CONFIG = Release ;
 +	if $(VARIANT) = debug
 +	{ CONFIG = Debug ; }
 +	CONFIG on $(targets) = $(CONFIG) ;
-@@ -200,3 +208,3 @@ actions make_libjuice_msvc
+@@ -200,3 +209,3 @@ actions make_libjuice_msvc
      msbuild libjuice.sln /property:Configuration=$(VARIANT)
      cd %OLDD%
 -    cp $(CWD)/deps/libjuice/$(BUILD_DIR)/Release/juice-static.lib $(<)
