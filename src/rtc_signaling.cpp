@@ -30,9 +30,20 @@ see LICENSE file.
 #include <utility>
 #include <sstream>
 #include <mutex>
+#include <thread>
 
-// Enable this to pass libdatachannel log to the last created session
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
+#ifndef TORRENT_DISABLE_LOGGING
+#define DEBUG_RTC 1
+#else
 #define DEBUG_RTC 0
+#endif
 
 namespace libtorrent {
 namespace aux {
@@ -54,20 +65,26 @@ public:
 	void set_session(aux::session_interface* ses)
 	{
 		std::lock_guard<std::mutex> l(m_mutex);
-		m_ses = ses;
+		if (m_ses == ses)
+			++m_users;
+		else
+		{
+			m_ses = ses;
+			m_users = 1;
+		}
 	}
 
 	void unset_session(aux::session_interface* ses)
 	{
 		std::lock_guard<std::mutex> l(m_mutex);
-		if (m_ses == ses)
+		if ((m_ses == ses) && (--m_users == 0))
 			m_ses = nullptr;
 	}
 
 	void write(rtc::LogLevel level, rtc::string message)
 	{
-		std::lock_guard<std::mutex> l(m_mutex);
-		if (!m_ses) return;
+		std::unique_lock<std::mutex> l(m_mutex, std::try_to_lock);
+		if (!l.owns_lock() || !m_ses) return;
 
 		auto &alerts = m_ses->alerts();
 		if (!alerts.should_post<log_alert>()) return;
@@ -75,13 +92,20 @@ public:
 		using ::operator<<;
 		std::ostringstream ss;
 		ss << "libdatachannel: ";
-		ss << level  << " " << message;
+		ss << level;
+#ifdef _WIN32
+		ss << " thread_id=" << GetCurrentThreadId();
+#else
+		ss << " thread_id=" << std::this_thread::get_id();
+#endif
+		ss << " " << message;
 		alerts.emplace_alert<log_alert>(ss.str().c_str());
 	}
 
 private:
 	std::mutex m_mutex;
 	aux::session_interface* m_ses = nullptr;
+	unsigned int m_users = 0;
 };
 
 static rtc_log_appender appender;
@@ -100,9 +124,8 @@ rtc_signaling::rtc_signaling(io_context& ioc, torrent* t, rtc_stream_handler han
 
 	static std::once_flag flag;
 #if DEBUG_RTC
-	std::call_once(flag, [this]() {
-		appender.set_session(&m_torrent->session());
-
+	appender.set_session(&m_torrent->session());
+	std::call_once(flag, []() {
 		using namespace std::placeholders;
 		rtc::InitLogger(rtc::LogLevel::Debug
 				, std::bind(&rtc_log_appender::write, &appender, _1, _2));
