@@ -1,13 +1,12 @@
 diff --git a/Jamfile b/Jamfile
 --- a/Jamfile
 +++ b/Jamfile
-@@ -114,10 +114,14 @@ rule make_libusrsctp_msvc ( targets * : sources * : properties * )
+@@ -114,9 +114,13 @@ rule make_libusrsctp_msvc ( targets * : sources * : properties * )
  	local ADDRESS_MODEL = [ feature.get-values <address-model> : $(properties) ] ;
  	local ARCH = x64 ;
  	if $(ADDRESS_MODEL) = 32
  	{ ARCH = Win32 ; }
  	ARCH on $(targets) = $(ARCH) ;
-
  	BUILD_DIR on $(targets) = "build-$(ARCH)-$(VARIANT)" ;
 +	local CONFIG = Release ;
 +	if $(VARIANT) = debug
@@ -25,13 +24,12 @@ diff --git a/Jamfile b/Jamfile
 -    cp $(CWD)/deps/usrsctp/$(BUILD_DIR)/usrsctplib/Release/usrsctp.lib $(<)
 +    cp $(CWD)/deps/usrsctp/$(BUILD_DIR)/usrsctplib/$(CONFIG)/usrsctp.lib $(<)
  }
-@@ -176,9 +180,14 @@ rule make_libjuice_msvc ( targets * : sources * : properties * )
+@@ -176,8 +180,13 @@ rule make_libjuice_msvc ( targets * : sources * : properties * )
  	local ADDRESS_MODEL = [ feature.get-values <address-model> : $(properties) ] ;
  	local ARCH = x64 ;
  	if $(ADDRESS_MODEL) = 32
  	{ ARCH = Win32 ; }
  	ARCH on $(targets) = $(ARCH) ;
-
 +	local CONFIG = Release ;
 +	if $(VARIANT) = debug
 +	{ CONFIG = Debug ; }
@@ -40,7 +38,7 @@ diff --git a/Jamfile b/Jamfile
  	if <gnutls>on in $(properties)
  	{
  		BUILD_DIR on $(targets) += "build-gnutls-$(ARCH)-$(VARIANT)" ;
-@@ -198,7 +207,7 @@ actions make_libjuice_msvc
+@@ -198,6 +207,6 @@ actions make_libjuice_msvc
      cd $(BUILD_DIR)
      cmake -G "Visual Studio 17 2022" -A $(ARCH) $(CMAKEOPTS) ..
 -    msbuild libjuice.sln /property:Configuration=$(VARIANT)
