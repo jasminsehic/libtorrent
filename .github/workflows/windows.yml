@@ -180,8 +180,17 @@ jobs:
           b2 --hash ${{ matrix.config }} msvc-version-macro=on address-model=64 warnings=all warnings-as-errors=on
 
    build-32bit:
-      name: Build (32-bit)
+      name: Build (WebTorrent MSVC)
       runs-on: windows-2022
+
+      strategy:
+         fail-fast: false
+         matrix:
+            include:
+               - address_model: 32
+                 architecture: x86
+               - address_model: 64
+                 architecture: x64
 
       steps:
       - name: checkout
@@ -190,10 +199,6 @@ jobs:
            submodules: recursive
            fetch-depth: 1
            filter: tree:0
-
-      - name: patch libdatachannel (windows 32/64-bit builds)
-        run: git apply ../patch-libdatachannel-32bit-builds.patch
-        working-directory: deps/libdatachannel
 
       - name: install boost
         run: |
@@ -209,7 +214,7 @@ jobs:
       - name: install openssl:x86-windows-static
         uses: ./.github/actions/win_install_openssl
         with:
-          architecture: x86
+          architecture: ${{ matrix.architecture }}
           linking: static
 
       - name: setup msbuild
@@ -219,7 +224,7 @@ jobs:
         run: |
           set BOOST_ROOT=%CD%\boost
           set PATH=%BOOST_ROOT%;%PATH%
-          b2 --hash msvc-version-macro=on address-model=32 warnings=all warnings-as-errors=on openssl-include="C:/Program Files/OpenSSL/include" openssl-lib="C:/Program Files/OpenSSL/lib"
+          b2 --hash msvc-version-macro=on address-model=${{ matrix.address_model }} variant=debug,release webtorrent=on warnings=all warnings-as-errors=on openssl-include="C:/Program Files/OpenSSL/include" openssl-lib="C:/Program Files/OpenSSL/lib"
 
    mingw:
       name: MingW
