@@ -77,6 +77,9 @@ private:
 	}
 
 	void send_pending();
+	time_point request_deadline(tracker_request const& req) const;
+	void update_announce_timer();
+	void on_announce_timeout(error_code const& ec);
 	void do_send(tracker_request const& req);
 	void do_send(tracker_answer const& ans);
 	void do_read();
@@ -112,6 +115,7 @@ private:
 		std::weak_ptr<request_callback> cb;
 		tracker_request req;
 		bool pending = true;
+		time_point deadline;
 	};
 	// on_read() holds an iterator into m_callbacks across a reentrant call
 	// into cb->on_rtc_offer()/on_rtc_answer(), which may indirectly insert
@@ -121,6 +125,7 @@ private:
 	// iterator across that call.
 	std::map<sha1_hash, callback_entry> m_callbacks;
 	std::map<sha1_hash, int> m_offer_quota;
+	deadline_timer m_announce_timer;
 
 	// set while a write is outstanding on m_websocket
 	bool m_sending = false;
