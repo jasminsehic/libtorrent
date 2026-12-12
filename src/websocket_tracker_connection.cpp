@@ -78,6 +78,7 @@ websocket_tracker_connection::websocket_tracker_connection(io_context& ios,
 	std::weak_ptr<request_callback> cb)
 	: tracker_connection(man, req, ios, cb)
 	, m_io_context(ios)
+	, m_announce_timer(ios)
 {
 	queue_request(req, std::move(cb));
 }
@@ -122,6 +123,7 @@ void websocket_tracker_connection::close()
 
 void websocket_tracker_connection::close(error_code const& ec, operation_t const op)
 {
+	m_announce_timer.cancel();
 	// fail_impl() follows up with another close()
 	if (cancelled())
 		return;
@@ -219,6 +221,7 @@ bool websocket_tracker_connection::prune_non_stopped_requests()
 		it = m_callbacks.erase(it);
 	}
 
+	update_announce_timer();
 	return has_stopped;
 }
 
@@ -237,6 +240,53 @@ void websocket_tracker_connection::queue_answer(tracker_answer ans)
 		return;
 	m_pending.emplace_back(tracker_message{std::move(ans)}, std::weak_ptr<request_callback>{});
 	if (is_open()) send_pending();
+}
+
+time_point websocket_tracker_connection::request_deadline(tracker_request const& req) const
+{
+	int const timeout = m_man.settings().get_int(
+		req.event == event_t::stopped ? settings_pack::stop_tracker_timeout
+			: settings_pack::tracker_completion_timeout);
+	if (timeout <= 0) return max_time();
+	return clock_type::now() + seconds(timeout);
+}
+
+void websocket_tracker_connection::update_announce_timer()
+{
+	m_announce_timer.cancel();
+	time_point earliest = max_time();
+	for (auto const& [info_hash, entry] : m_callbacks)
+	{
+		TORRENT_UNUSED(info_hash);
+		if (entry.pending) earliest = std::min(earliest, entry.deadline);
+	}
+	if (earliest == max_time()) return;
+	ADD_OUTSTANDING_ASYNC("websocket_tracker_connection::on_announce_timeout");
+	m_announce_timer.expires_at(earliest);
+	m_announce_timer.async_wait(
+		std::bind(&websocket_tracker_connection::on_announce_timeout, shared_from_this(), _1));
+}
+
+void websocket_tracker_connection::on_announce_timeout(error_code const& ec)
+{
+	COMPLETE_ASYNC("websocket_tracker_connection::on_announce_timeout");
+	if (ec || cancelled()) return;
+	auto const now = clock_type::now();
+	auto const expired = std::find_if(m_callbacks.begin(), m_callbacks.end(),
+		[now](auto const& entry) { return entry.second.pending && entry.second.deadline <= now; });
+	if (expired == m_callbacks.end())
+	{
+		update_announce_timer();
+		return;
+	}
+#ifndef TORRENT_DISABLE_LOGGING
+	if (auto cb = requester())
+		cb->debug_log("*** WEBSOCKET_TRACKER_ANNOUNCE_TIMEOUT [ url: %s ]", tracker_req().url.c_str());
+#endif
+	// All announces share this WebSocket. Closing it completes every
+	// outstanding request and lets the next announce establish a new connection.
+	fail(error_code(errors::timed_out), operation_t::timer);
+	close(error_code(errors::timed_out), operation_t::timer);
 }
 
 void websocket_tracker_connection::send_pending()
@@ -264,13 +314,15 @@ void websocket_tracker_connection::send_pending()
 				auto const existing = m_callbacks.find(m.info_hash);
 				TORRENT_ASSERT(existing == m_callbacks.end() || !existing->second.pending);
 #endif
-				m_callbacks[m.info_hash] = callback_entry{cb, m};
+				m_callbacks[m.info_hash] = callback_entry{cb, m, true, request_deadline(m)};
 			}
 
 			if (cb.lock())
 				m_requester = cb;
 
 			do_send(m);
+			if constexpr (std::is_same_v<std::decay_t<decltype(m)>, tracker_request>)
+				update_announce_timer();
 		},
 		msg);
 }
@@ -491,6 +543,7 @@ void websocket_tracker_connection::on_read(error_code ec, std::size_t /* bytes_r
 		{
 			// mark it so close() won't also report an error for it
 			cit->second.pending = false;
+			update_announce_timer();
 
 			cb->tracker_request_error(cit->second.req,
 				errors::tracker_failure,
@@ -535,6 +588,7 @@ void websocket_tracker_connection::on_read(error_code ec, std::size_t /* bytes_r
 		// requester; mark it so close() won't also report an error
 		// for it.
 		cit->second.pending = false;
+		update_announce_timer();
 
 		cb->tracker_response(cit->second.req, {}, {}, *response.resp);
 	}
