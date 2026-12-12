@@ -139,6 +139,28 @@ void test_offers()
 	sig->close();
 }
 
+void test_offer_creation_failure()
+{
+	session_mock ses(io_context);
+	ses.mutable_settings().set_str(settings_pack::webtorrent_stun_server, "invalid://example.com");
+	aux::torrent tor(ses,
+		false,
+		parse_magnet_uri("magnet:?xt=urn:btih:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
+	auto sig = std::make_shared<rtc_signaling>(io_context, &tor, [](rtc_stream_init) {});
+	int callbacks = 0;
+	sig->generate_offers(1, [&](error_code const& ec, std::vector<rtc_offer> const& offers) {
+		++callbacks;
+		TEST_EQUAL(ec,
+			boost::system::errc::make_error_code(
+				boost::system::errc::resource_unavailable_try_again));
+		TEST_CHECK(offers.empty());
+		success = true;
+	});
+	run_test();
+	TEST_EQUAL(callbacks, 1);
+	sig->close();
+}
+
 void test_connectivity()
 {
 	time_point const start_time = clock_type::now();
@@ -443,6 +465,7 @@ void test_write_exact_chunk_boundary()
 
 TORRENT_TEST(parse_endpoint) { test_parse_endpoint(); }
 TORRENT_TEST(signaling_offers) { test_offers(); }
+TORRENT_TEST(signaling_offer_creation_failure) { test_offer_creation_failure(); }
 TORRENT_TEST(signaling_connectivity) { test_connectivity(); }
 TORRENT_TEST(signaling_stream) { test_stream(); }
 TORRENT_TEST(write_exact_chunk_boundary) { test_write_exact_chunk_boundary(); }

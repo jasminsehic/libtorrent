@@ -163,42 +163,56 @@ void rtc_signaling::generate_offers(int count, offers_handler handler)
 		rtc_offer_id offer_id = generate_offer_id();
 		peer_id pid = m_torrent->pid();
 
-		auto& conn = create_connection(offer_id, [weak_this = weak_from_this(), offer_id, pid]
-			(error_code const& ec, std::string sdp)
+		try
 		{
-			auto self = weak_this.lock();
-			if (!self) return;
+			auto& conn = create_connection(offer_id, [weak_this = weak_from_this(), offer_id, pid]
+				(error_code const& ec, std::string sdp)
+			{
+				auto self = weak_this.lock();
+				if (!self) return;
 
-			auto& io_context = self->m_io_context;
-			rtc_offer offer{std::move(offer_id), std::move(pid), std::move(sdp), {}};
-			post(io_context, std::bind(&rtc_signaling::on_generated_offer
-				, std::move(self)
-				, ec
-				, std::move(offer)
-			));
-		});
+				auto& io_context = self->m_io_context;
+				rtc_offer offer{std::move(offer_id), std::move(pid), std::move(sdp), {}};
+				post(io_context, std::bind(&rtc_signaling::on_generated_offer
+					, std::move(self)
+					, ec
+					, std::move(offer)
+				));
+			});
 
-		conn.batch = batch;
+			conn.batch = batch;
 
-		auto dc = conn.peer_connection->createDataChannel("webtorrent");
-		dc->onOpen([weak_this = weak_from_this(), offer_id, weak_dc = make_weak_ptr(dc)]()
+			auto dc = conn.peer_connection->createDataChannel("webtorrent");
+			dc->onOpen([weak_this = weak_from_this(), offer_id, weak_dc = make_weak_ptr(dc)]()
+			{
+				// Warning: this is called from another thread
+				auto self = weak_this.lock();
+				auto dc_ = weak_dc.lock();
+				if (!self || !dc_) return;
+
+				auto& io_context = self->m_io_context;
+				post(io_context, std::bind(&rtc_signaling::on_data_channel
+					, std::move(self)
+					, error_code{}
+					, std::move(offer_id)
+					, std::move(dc_)
+				));
+			});
+
+			// We need to maintain the DataChannel alive
+			conn.data_channel = std::move(dc);
+		}
+		catch (std::exception const& e)
 		{
-			// Warning: this is called from another thread
-			auto self = weak_this.lock();
-			auto dc_ = weak_dc.lock();
-			if (!self || !dc_) return;
-
-			auto& io_context = self->m_io_context;
-			post(io_context, std::bind(&rtc_signaling::on_data_channel
-				, std::move(self)
-				, error_code{}
-				, std::move(offer_id)
-				, std::move(dc_)
-			));
-		});
-
-		// We need to maintain the DataChannel alive
-		conn.data_channel = std::move(dc);
+			TORRENT_UNUSED(e);
+#ifndef TORRENT_DISABLE_LOGGING
+			debug_log("*** RTC signaling could not create offer: %s", e.what());
+#endif
+			// Remove a partially created connection. Any completion already
+			// posted by libdatachannel will then be ignored.
+			m_connections.erase(offer_id);
+			batch->add(errc::make_error_code(errc::resource_unavailable_try_again), {});
+		}
 	}
 }
 
