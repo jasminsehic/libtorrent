@@ -114,6 +114,11 @@ jobs:
            fetch-depth: 1
            filter: tree:0
 
+      # Only the WebSocket tracker simulation needs libdatachannel's nested dependencies.
+      - name: checkout WebTorrent dependencies
+        if: hashFiles('deps/libdatachannel/CMakeLists.txt') != ''
+        run: git submodule update --init --recursive deps/libdatachannel
+
       - name: install openssl
         uses: ./.github/actions/win_install_openssl
         with:
