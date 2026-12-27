@@ -139,6 +139,64 @@ namespace {
 
 } // anonymous namespace
 
+// The resolver returns an unreachable endpoint before the working tracker
+// endpoint. The transport must continue with the next resolved address.
+TORRENT_TEST(websocket_tracker_retries_next_endpoint)
+{
+	struct retry_config : sim::default_config
+	{
+		chrono::high_resolution_clock::duration hostname_lookup(
+			asio::ip::address const& requestor,
+			std::string hostname,
+			std::vector<asio::ip::address>& result,
+			boost::system::error_code& ec) override
+		{
+			if (hostname == "retry-tracker.test")
+			{
+				result.push_back(make_address_v4("10.0.0.3"));
+				result.push_back(make_address_v4("10.0.0.2"));
+				return duration_cast<chrono::high_resolution_clock::duration>(
+					chrono::milliseconds(1));
+			}
+			return default_config::hostname_lookup(requestor, hostname, result, ec);
+		}
+	};
+
+	retry_config network_cfg;
+	sim::simulation sim{network_cfg};
+	sim::asio::io_context server_ios(sim, make_address_v4("10.0.0.2"));
+	sim::asio::io_context client_ios(sim, make_address_v4("10.0.0.1"));
+
+	int const port = 8080;
+	sim_ws_tracker tracker(server_ios, port);
+
+	lt::aux::session_settings sett;
+	tracker_manager_handler h{client_ios, sett};
+
+	std::string const url = "ws://retry-tracker.test:" + std::to_string(port) + "/announce";
+	auto cb = std::make_shared<recording_callback>();
+
+	tracker_request r;
+	r.url = url;
+	r.info_hash = sha1_hash("aaaaaaaaaaaaaaaaaaaa");
+	r.event = event_t::started;
+	r.num_want = 1;
+	h.m_tracker_manager.queue_request(client_ios, std::move(r), sett, cb);
+
+	lt::aux::deadline_timer safety_timer(client_ios);
+	safety_timer.expires_after(10s);
+	safety_timer.async_wait([&](error_code const& ec) {
+		if (ec)
+			return;
+		h.m_tracker_manager.abort_all_requests(true);
+	});
+
+	sim.run();
+
+	TEST_EQUAL(cb->responses.size(), 1);
+	TEST_CHECK(cb->errors.empty());
+}
+
 // websocket_tracker_connection multiplexes several torrents' announces onto
 // one connection when they share a tracker URL. Reporting a torrent's
 // outcome requires that torrent's own tracker_request: torrent::
