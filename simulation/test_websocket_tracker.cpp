@@ -187,14 +187,33 @@ TORRENT_TEST(websocket_tracker_retries_next_endpoint)
 	h.m_tracker_manager.queue_request(client_ios, std::move(r), sett, cb);
 
 	lt::aux::deadline_timer safety_timer(client_ios);
+
+	bool safety_timeout_fired = false;
+	// Replace the safety timer callback above with a flag so a failed retry
+	// can be distinguished from a connection attempt that never completes.
+	safety_timer.cancel();
 	safety_timer.expires_after(10s);
 	safety_timer.async_wait([&](error_code const& ec) {
 		if (ec)
 			return;
+		safety_timeout_fired = true;
 		h.m_tracker_manager.abort_all_requests(true);
 	});
 
 	sim.run();
+
+	if (cb->responses.size() != 1 || !cb->errors.empty())
+	{
+		std::printf("websocket retry diagnostics: responses=%zu errors=%zu timeout=%d\\n"
+			, cb->responses.size(), cb->errors.size(), int(safety_timeout_fired));
+		for (std::size_t i = 0; i < cb->errors.size(); ++i)
+		{
+			auto const& ec = cb->error_codes[i];
+			std::printf("  error[%zu]: value=%d category=%s message=%s operation=%d\\n"
+				, i, ec.value(), ec.category().name(), ec.message().c_str()
+				, int(cb->error_ops[i]));
+		}
+	}
 
 	TEST_EQUAL(cb->responses.size(), 1);
 	TEST_CHECK(cb->errors.empty());
