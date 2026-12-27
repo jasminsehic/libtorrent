@@ -415,9 +415,14 @@ jobs:
       - name: checkout
         uses: actions/checkout@v6
         with:
-           submodules: recursive
+           submodules: true
            fetch-depth: 1
            filter: tree:0
+
+      # Only the WebSocket tracker simulation needs libdatachannel's nested dependencies.
+      - name: checkout WebTorrent dependencies
+        if: hashFiles('deps/libdatachannel/CMakeLists.txt') != ''
+        run: git submodule update --init --recursive deps/libdatachannel
 
       - name: update package lists
         continue-on-error: true
