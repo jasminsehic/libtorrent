@@ -239,12 +239,6 @@ void websocket_stream::connect_endpoint()
 		make_websocket_transport(m_io_service, m_ssl_context, m_url.compare(0, 4, "wss:") == 0));
 
 	ADD_OUTSTANDING_ASYNC("websocket_stream::on_tcp_connect");
-#if defined TORRENT_BUILD_SIMULATOR
-	if (m_hostname == "retry-tracker.test")
-		std::printf("websocket retry: attempting endpoint %zu/%zu %s\\n"
-			, m_endpoint_index + 1, m_endpoints.size()
-			, m_endpoints[m_endpoint_index].address().to_string().c_str());
-#endif
 	async_connect_websocket_transport(m_io_service,
 		m_stream->next_layer(),
 		m_endpoints[m_endpoint_index],
@@ -255,11 +249,6 @@ void websocket_stream::connect_endpoint()
 void websocket_stream::on_tcp_connect(error_code const& ec)
 {
 	COMPLETE_ASYNC("websocket_stream::on_tcp_connect");
-#if defined TORRENT_BUILD_SIMULATOR
-	if (m_hostname == "retry-tracker.test")
-		std::printf("websocket retry: endpoint %zu/%zu completed: %s (%d)\\n"
-			, m_endpoint_index + 1, m_endpoints.size(), ec.message().c_str(), ec.value());
-#endif
 
 	// close() clears the handler. Do not retry or start the WebSocket handshake
 	// after the caller has cancelled connection establishment.
