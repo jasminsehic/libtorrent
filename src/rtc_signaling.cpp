@@ -98,7 +98,10 @@ void rtc_signaling::refresh_ice_servers()
 
 		m_torrent->session().get_resolver().async_resolve(ice_server.hostname,
 			resolver_interface::abort_on_shutdown,
-			[weak_this = weak_from_this(), url, generation, resolved_server = std::move(ice_server)](
+			[weak_this = weak_from_this(),
+				url,
+				generation,
+				resolved_server = std::move(ice_server)](
 				error_code const& ec, std::vector<address> const& addresses) mutable {
 				auto self = weak_this.lock();
 				if (!self)
@@ -126,7 +129,8 @@ void rtc_signaling::refresh_ice_servers()
 						{
 							std::string const host = addr.to_string();
 							if (resolved_ice_server.type == rtc::IceServer::Type::Stun)
-								signaling->m_ice_servers->servers.emplace_back(host, resolved_ice_server.port);
+								signaling->m_ice_servers->servers.emplace_back(
+									host, resolved_ice_server.port);
 							else
 								signaling->m_ice_servers->servers.emplace_back(host,
 									resolved_ice_server.port,
