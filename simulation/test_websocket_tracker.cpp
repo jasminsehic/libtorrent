@@ -164,6 +164,10 @@ TORRENT_TEST(websocket_tracker_retries_next_endpoint)
 	retry_config network_cfg;
 	sim::simulation sim{network_cfg};
 	sim::asio::io_context server_ios(sim, make_address_v4("10.0.0.2"));
+	// Register the first resolved address as a simulated host without a
+	// listener. Connecting to it is then refused deterministically, allowing
+	// the transport to exercise its next-endpoint retry path.
+	sim::asio::io_context refused_ios(sim, make_address_v4("10.0.0.3"));
 	sim::asio::io_context client_ios(sim, make_address_v4("10.0.0.1"));
 
 	int const port = 8080;
