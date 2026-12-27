@@ -1316,6 +1316,7 @@ TORRENT_TEST(websocket_tracker_certificate_validation)
 }
 #endif
 #endif
+#endif // TORRENT_USE_RTC
 
 namespace {
 
