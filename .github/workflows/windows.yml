@@ -125,6 +125,25 @@ jobs:
           architecture: x64
           linking: static
 
+      # libdatachannel's CMake dependency lookup still resolves the runner's
+      # legacy OpenSSL-Win64 location. Point it at the OpenSSL installation
+      # provided by the runner and used by the b2 build below.
+      - name: fix OpenSSL include path
+        shell: pwsh
+        run: |
+          $LegacyRoot = "C:\OpenSSL-Win64"
+          $OpenSSLRoot = "C:\Program Files\OpenSSL"
+          if (Test-Path $LegacyRoot) {
+            if ((Get-Item $LegacyRoot).Target -ne $OpenSSLRoot) {
+              throw "Unexpected existing path at $LegacyRoot"
+            }
+          } else {
+            New-Item -ItemType Junction -Path $LegacyRoot -Target $OpenSSLRoot
+          }
+          if (!(Test-Path "$LegacyRoot\include\openssl\ssl.h")) {
+            throw "OpenSSL headers not found under $LegacyRoot"
+          }
+
       - name: setup msbuild
         uses: microsoft/setup-msbuild@v2
 
