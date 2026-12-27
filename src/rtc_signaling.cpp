@@ -85,20 +85,20 @@ void rtc_signaling::refresh_ice_servers()
 
 	try
 	{
-		rtc::IceServer server(url);
+		rtc::IceServer ice_server(url);
 
 		// TURN over TLS must retain its hostname for SNI and certificate
 		// verification. Leave it to the RTC backend to resolve this entry.
-		if (server.type == rtc::IceServer::Type::Turn
-			&& server.relayType == rtc::IceServer::RelayType::TurnTls)
+		if (ice_server.type == rtc::IceServer::Type::Turn
+			&& ice_server.relayType == rtc::IceServer::RelayType::TurnTls)
 		{
-			m_ice_servers->servers.push_back(std::move(server));
+			m_ice_servers->servers.push_back(std::move(ice_server));
 			return;
 		}
 
-		m_torrent->session().get_resolver().async_resolve(server.hostname,
+		m_torrent->session().get_resolver().async_resolve(ice_server.hostname,
 			resolver_interface::abort_on_shutdown,
-			[weak_this = weak_from_this(), url, generation, server = std::move(server)](
+			[weak_this = weak_from_this(), url, generation, resolved_server = std::move(ice_server)](
 				error_code const& ec, std::vector<address> const& addresses) mutable {
 				auto self = weak_this.lock();
 				if (!self)
@@ -108,7 +108,7 @@ void rtc_signaling::refresh_ice_servers()
 					[weak_this,
 						url,
 						generation,
-						server = std::move(server),
+						resolved_ice_server = std::move(resolved_server),
 						ec,
 						addresses]() mutable {
 						auto signaling = weak_this.lock();
@@ -125,14 +125,14 @@ void rtc_signaling::refresh_ice_servers()
 						for (auto const& addr : addresses)
 						{
 							std::string const host = addr.to_string();
-							if (server.type == rtc::IceServer::Type::Stun)
-								signaling->m_ice_servers->servers.emplace_back(host, server.port);
+							if (resolved_ice_server.type == rtc::IceServer::Type::Stun)
+								signaling->m_ice_servers->servers.emplace_back(host, resolved_ice_server.port);
 							else
 								signaling->m_ice_servers->servers.emplace_back(host,
-									server.port,
-									server.username,
-									server.password,
-									server.relayType);
+									resolved_ice_server.port,
+									resolved_ice_server.username,
+									resolved_ice_server.password,
+									resolved_ice_server.relayType);
 						}
 						signaling->schedule_ice_server_refresh();
 					});
