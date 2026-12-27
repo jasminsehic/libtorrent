@@ -110,7 +110,19 @@ jobs:
       - name: checkout
         uses: actions/checkout@v6
         with:
-           submodules: true
+           submodules: recursive
+
+      - name: install openssl
+        uses: ./.github/actions/win_install_openssl
+        with:
+          architecture: x64
+          linking: static
+
+      - name: setup msbuild
+        uses: microsoft/setup-msbuild@v2
+
+      - name: install websockets
+        run: python -m pip install websockets
            fetch-depth: 1
            filter: tree:0
 
@@ -152,6 +164,18 @@ jobs:
           command: |
             cd simulation
             b2 --hash -l800 release msvc-version-macro=on address-model=64 link=static crypto=built-in debug-iterators=off invariant-checks=on define=BOOST_ASIO_DISABLE_IOCP asserts=on warnings=all warnings-as-errors=on
+
+      # Build and run the WebTorrent-enabled target separately. The regular
+      # simulation suite above intentionally remains on crypto=built-in.
+      - name: build WebSocket tracker simulation
+        run: |
+          cd simulation
+          b2 --hash release msvc-version-macro=on address-model=64 link=static crypto=openssl openssl-include="C:/Program Files/OpenSSL/include" openssl-lib="C:/Program Files/OpenSSL/lib" debug-iterators=off invariant-checks=on define=BOOST_ASIO_DISABLE_IOCP asserts=on warnings=all warnings-as-errors=on testing.execute=off test_websocket_tracker
+
+      - name: run WebSocket tracker simulation
+        run: |
+          cd simulation
+          b2 --hash -l800 release msvc-version-macro=on address-model=64 link=static crypto=openssl openssl-include="C:/Program Files/OpenSSL/include" openssl-lib="C:/Program Files/OpenSSL/lib" debug-iterators=off invariant-checks=on define=BOOST_ASIO_DISABLE_IOCP asserts=on warnings=all warnings-as-errors=on test_websocket_tracker
 
    build:
       name: Build
