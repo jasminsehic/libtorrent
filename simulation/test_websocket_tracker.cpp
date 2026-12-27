@@ -203,8 +203,7 @@ TORRENT_TEST(websocket_tracker_cancel_during_resolve)
 {
 	struct slow_dns_config : sim::default_config
 	{
-		chrono::high_resolution_clock::duration hostname_lookup(
-			asio::ip::address const& requestor,
+		chrono::high_resolution_clock::duration hostname_lookup(asio::ip::address const& requestor,
 			std::string hostname,
 			std::vector<asio::ip::address>& result,
 			boost::system::error_code& ec) override
