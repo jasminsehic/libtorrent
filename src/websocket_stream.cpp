@@ -28,7 +28,6 @@ see LICENSE file.
 #include "libtorrent/aux_/disable_warnings_pop.hpp"
 
 #include <algorithm>
-#include <cstdio>
 #include <tuple>
 #include <type_traits>
 
