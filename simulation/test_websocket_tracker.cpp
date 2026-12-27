@@ -115,8 +115,6 @@ namespace {
 	{
 		std::vector<tracker_request> responses;
 		std::vector<tracker_request> errors;
-		std::vector<error_code> error_codes;
-		std::vector<operation_t> error_ops;
 
 		void tracker_response(tracker_request const& r,
 			address const&,
@@ -126,14 +124,12 @@ namespace {
 			responses.push_back(r);
 		}
 		void tracker_request_error(tracker_request const& r,
-			error_code const& ec,
-			operation_t op,
+			error_code const&,
+			operation_t,
 			std::string const&,
 			seconds32) override
 		{
 			errors.push_back(r);
-			error_codes.push_back(ec);
-			error_ops.push_back(op);
 		}
 	};
 
@@ -188,35 +184,15 @@ TORRENT_TEST(websocket_tracker_retries_next_endpoint)
 
 	lt::aux::deadline_timer safety_timer(client_ios);
 
-	bool safety_timeout_fired = false;
-	// Record whether the safety timeout was needed to terminate the test.
+	// Keep a safety timeout so a broken retry cannot hang the simulation.
 	safety_timer.expires_after(10s);
 	safety_timer.async_wait([&](error_code const& ec) {
 		if (ec)
 			return;
-		safety_timeout_fired = true;
 		h.m_tracker_manager.abort_all_requests(true);
 	});
 
 	sim.run();
-
-	if (cb->responses.size() != 1 || !cb->errors.empty())
-	{
-		std::printf("websocket retry diagnostics: responses=%zu errors=%zu timeout=%d\n",
-			cb->responses.size(),
-			cb->errors.size(),
-			int(safety_timeout_fired));
-		for (std::size_t i = 0; i < cb->errors.size(); ++i)
-		{
-			auto const& ec = cb->error_codes[i];
-			std::printf("  error[%zu]: value=%d category=%s message=%s operation=%d\n",
-				i,
-				ec.value(),
-				ec.category().name(),
-				ec.message().c_str(),
-				int(cb->error_ops[i]));
-		}
-	}
 
 	TEST_EQUAL(cb->responses.size(), 1);
 	TEST_CHECK(cb->errors.empty());
