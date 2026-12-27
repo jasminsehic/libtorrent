@@ -40,12 +40,12 @@ struct sim_ws_tracker
 {
 	using sim_tcp = sim::asio::ip::tcp;
 
-	sim_ws_tracker(sim::asio::io_context& ios, int port, int expected_announces = 3);
+	sim_ws_tracker(sim::asio::io_context& ios, int port, std::size_t expected_announces = 3);
 
 private:
 	static std::string extract_info_hash(std::string const& msg);
 
-	// reads up to 3 announces, answering only the first one received, then
+	// reads the configured number of announces, answering only the first one received, then
 	// tears the connection down without ever answering the other two --
 	// this exercises both the on_read() success path (for the one we
 	// answer, once a later request has become the connection's "current"
@@ -57,7 +57,7 @@ private:
 	boost::beast::flat_buffer m_buffer;
 	std::vector<std::string> m_received;
 	std::string m_response;
-	int m_expected_announces;
+	std::size_t m_expected_announces;
 };
 
 #endif // TORRENT_USE_RTC
