@@ -60,34 +60,35 @@ websocket_socket_type make_websocket_transport(
 // This is the extension point for additional transports such as SOCKS5 and
 // HTTP CONNECT; the current implementation deliberately supports direct TCP
 // and TLS over TCP only.
-void async_connect_websocket_transport(
-	io_context& ios,
+void async_connect_websocket_transport(io_context& ios,
 	websocket_socket_type& socket,
 	tcp::endpoint const& endpoint,
 	std::string const& hostname,
 	transport_connect_handler handler)
 {
-	std::visit([&](auto& transport) {
-		using transport_type = std::decay_t<decltype(transport)>;
+	std::visit(
+		[&](auto& transport) {
+			using transport_type = std::decay_t<decltype(transport)>;
 #if TORRENT_USE_SSL
-		if constexpr (std::is_same_v<transport_type, ssl_stream<tcp::socket>>)
-		{
-			error_code ec;
-			transport.set_host_name(hostname, ec);
-			if (!ec)
-				transport.set_verify_callback(ssl::host_name_verification(hostname), ec);
-			if (ec)
+			if constexpr (std::is_same_v<transport_type, ssl_stream<tcp::socket>>)
 			{
-				post(ios, std::bind(std::move(handler), ec));
-				return;
+				error_code ec;
+				transport.set_host_name(hostname, ec);
+				if (!ec)
+					transport.set_verify_callback(ssl::host_name_verification(hostname), ec);
+				if (ec)
+				{
+					post(ios, std::bind(std::move(handler), ec));
+					return;
+				}
 			}
-		}
 #else
-		TORRENT_UNUSED(ios);
-		TORRENT_UNUSED(hostname);
+			TORRENT_UNUSED(ios);
+			TORRENT_UNUSED(hostname);
 #endif
-		transport.async_connect(endpoint, std::move(handler));
-	}, socket.var());
+			transport.async_connect(endpoint, std::move(handler));
+		},
+		socket.var());
 }
 
 } // anonymous namespace
@@ -234,12 +235,14 @@ void websocket_stream::connect_endpoint()
 	// Recreate the transport for each endpoint. This is particularly important
 	// for TLS: a failed handshake leaves the SSL stream unsuitable for reuse.
 	m_stream.reset();
-	m_stream.emplace(make_websocket_transport(
-		m_io_service, m_ssl_context, m_url.compare(0, 4, "wss:") == 0));
+	m_stream.emplace(
+		make_websocket_transport(m_io_service, m_ssl_context, m_url.compare(0, 4, "wss:") == 0));
 
 	ADD_OUTSTANDING_ASYNC("websocket_stream::on_tcp_connect");
-	async_connect_websocket_transport(m_io_service, m_stream->next_layer(),
-		m_endpoints[m_endpoint_index], m_hostname,
+	async_connect_websocket_transport(m_io_service,
+		m_stream->next_layer(),
+		m_endpoints[m_endpoint_index],
+		m_hostname,
 		std::bind(&websocket_stream::on_tcp_connect, shared_from_this(), _1));
 }
 
@@ -286,10 +289,12 @@ void websocket_stream::do_handshake()
 	ADD_OUTSTANDING_ASYNC("websocket_stream::on_handshake");
 #if BOOST_VERSION >= 107000
 	m_stream->set_option(websocket::stream_base::decorator(user_agent_handler));
-	m_stream->async_handshake(host, m_target,
-		std::bind(&websocket_stream::on_handshake, shared_from_this(), _1));
+	m_stream->async_handshake(
+		host, m_target, std::bind(&websocket_stream::on_handshake, shared_from_this(), _1));
 #else
-	m_stream->async_handshake_ex(host, m_target, user_agent_handler,
+	m_stream->async_handshake_ex(host,
+		m_target,
+		user_agent_handler,
 		std::bind(&websocket_stream::on_handshake, shared_from_this(), _1));
 #endif
 }
@@ -337,8 +342,7 @@ void websocket_stream::on_keepalive(error_code ec)
 	if (ec || !m_open) return;
 
 	ADD_OUTSTANDING_ASYNC("websocket_stream::on_ping");
-	m_stream->async_ping({}, std::bind(&websocket_stream::on_ping
-		, shared_from_this(), _1));
+	m_stream->async_ping({}, std::bind(&websocket_stream::on_ping, shared_from_this(), _1));
 
 }
 
