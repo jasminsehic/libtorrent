@@ -145,8 +145,7 @@ TORRENT_TEST(websocket_tracker_retries_next_endpoint)
 {
 	struct retry_config : sim::default_config
 	{
-		chrono::high_resolution_clock::duration hostname_lookup(
-			asio::ip::address const& requestor,
+		chrono::high_resolution_clock::duration hostname_lookup(asio::ip::address const& requestor,
 			std::string hostname,
 			std::vector<asio::ip::address>& result,
 			boost::system::error_code& ec) override
@@ -213,8 +212,7 @@ TORRENT_TEST(websocket_tracker_cancel_during_resolve)
 			if (hostname == "slow-tracker.test")
 			{
 				result.push_back(make_address_v4("10.0.0.2"));
-				return duration_cast<chrono::high_resolution_clock::duration>(
-					chrono::seconds(1));
+				return duration_cast<chrono::high_resolution_clock::duration>(chrono::seconds(1));
 			}
 			return default_config::hostname_lookup(requestor, hostname, result, ec);
 		}
