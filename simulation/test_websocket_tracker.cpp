@@ -197,6 +197,64 @@ TORRENT_TEST(websocket_tracker_retries_next_endpoint)
 	TEST_CHECK(cb->errors.empty());
 }
 
+// Cancel after DNS resolution has started but before it completes. The late
+// resolver completion must not start a socket connection or report a second
+// outcome for the announce.
+TORRENT_TEST(websocket_tracker_cancel_during_resolve)
+{
+	struct slow_dns_config : sim::default_config
+	{
+		chrono::high_resolution_clock::duration hostname_lookup(
+			asio::ip::address const& requestor,
+			std::string hostname,
+			std::vector<asio::ip::address>& result,
+			boost::system::error_code& ec) override
+		{
+			if (hostname == "slow-tracker.test")
+			{
+				result.push_back(make_address_v4("10.0.0.2"));
+				return duration_cast<chrono::high_resolution_clock::duration>(
+					chrono::seconds(1));
+			}
+			return default_config::hostname_lookup(requestor, hostname, result, ec);
+		}
+	};
+
+	slow_dns_config network_cfg;
+	sim::simulation sim{network_cfg};
+	sim::asio::io_context client_ios(sim, make_address_v4("10.0.0.1"));
+
+	lt::aux::session_settings sett;
+	tracker_manager_handler h{client_ios, sett};
+	auto cb = std::make_shared<recording_callback>();
+
+	tracker_request r;
+	r.url = "ws://slow-tracker.test:8080/announce";
+	r.info_hash = sha1_hash("aaaaaaaaaaaaaaaaaaaa");
+	r.event = event_t::started;
+	r.num_want = 1;
+	h.m_tracker_manager.queue_request(client_ios, std::move(r), sett, cb);
+
+	lt::aux::deadline_timer cancel_timer(client_ios);
+	cancel_timer.expires_after(100ms);
+	cancel_timer.async_wait([&](error_code const& ec) {
+		if (ec)
+			return;
+		h.m_tracker_manager.abort_all_requests(false);
+	});
+
+	sim.run();
+
+	TEST_CHECK(h.m_tracker_manager.empty());
+	TEST_CHECK(cb->responses.empty());
+	TEST_EQUAL(cb->errors.size(), 1);
+	if (!cb->errors.empty())
+	{
+		TEST_CHECK(cb->error_codes[0] == errors::announce_skipped);
+		TEST_CHECK(cb->error_ops[0] == operation_t::bittorrent);
+	}
+}
+
 // websocket_tracker_connection multiplexes several torrents' announces onto
 // one connection when they share a tracker URL. Reporting a torrent's
 // outcome requires that torrent's own tracker_request: torrent::
