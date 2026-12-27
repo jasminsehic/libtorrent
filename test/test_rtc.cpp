@@ -87,9 +87,11 @@ bool success = false;
 struct recording_resolver final : aux::resolver_interface
 {
 	explicit recording_resolver(aux::resolver_interface& resolver)
-		: m_resolver(resolver) {}
+		: m_resolver(resolver)
+	{}
 
-	void async_resolve(std::string const& host, aux::resolver_flags flags, callback_t handler) override
+	void async_resolve(
+		std::string const& host, aux::resolver_flags flags, callback_t handler) override
 	{
 		++num_lookups;
 		m_resolver.async_resolve(host, flags, std::move(handler));
@@ -612,7 +614,10 @@ TORRENT_TEST(parse_endpoint) { test_parse_endpoint(); }
 TORRENT_TEST(signaling_offers) { test_offers(); }
 TORRENT_TEST(signaling_ice_server_resolver_cache) { test_ice_server_resolver_cache(); }
 TORRENT_TEST(signaling_ice_server_hostname_resolution) { test_ice_server_hostname_resolution(); }
-TORRENT_TEST(signaling_ice_server_resolved_once_for_offer_batch) { test_ice_server_resolved_once_for_offer_batch(); }
+TORRENT_TEST(signaling_ice_server_resolved_once_for_offer_batch)
+{
+	test_ice_server_resolved_once_for_offer_batch();
+}
 TORRENT_TEST(signaling_ice_server_ipv6_literal) { test_ice_server_ipv6_literal(); }
 TORRENT_TEST(signaling_connectivity) { test_connectivity(); }
 TORRENT_TEST(signaling_stream) { test_stream(); }

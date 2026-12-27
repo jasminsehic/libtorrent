@@ -105,7 +105,12 @@ void rtc_signaling::refresh_ice_servers()
 					return;
 
 				post(self->m_io_context,
-					[weak_this, url, generation, server = std::move(server), ec, addresses]() mutable {
+					[weak_this,
+						url,
+						generation,
+						server = std::move(server),
+						ec,
+						addresses]() mutable {
 						auto signaling = weak_this.lock();
 						if (!signaling || signaling->m_ice_servers->configured_url != url
 							|| signaling->m_ice_servers->generation != generation)
@@ -124,7 +129,10 @@ void rtc_signaling::refresh_ice_servers()
 								signaling->m_ice_servers->servers.emplace_back(host, server.port);
 							else
 								signaling->m_ice_servers->servers.emplace_back(host,
-									server.port, server.username, server.password, server.relayType);
+									server.port,
+									server.username,
+									server.password,
+									server.relayType);
 						}
 						signaling->schedule_ice_server_refresh();
 					});
