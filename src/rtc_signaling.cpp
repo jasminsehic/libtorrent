@@ -139,6 +139,8 @@ void rtc_signaling::refresh_ice_servers()
 }
 
 
+namespace {
+
 #if DEBUG_RTC
 class rtc_log_appender
 {
