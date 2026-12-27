@@ -176,7 +176,7 @@ void websocket_stream::do_connect(std::string url)
 			post(m_io_service, std::bind(std::move(handler), error::no_protocol_option));
 		return;
 	}
- 
+
 	if (port <= 0) port = protocol == "ws" ? 80 : 443;
 
 	if (!target.empty()) m_target = std::move(target);
