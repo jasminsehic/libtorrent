@@ -76,10 +76,8 @@ namespace websocket = boost::beast::websocket;
 
 #if defined TORRENT_BUILD_SIMULATOR
 namespace asio = sim::asio;
-using tcp = sim::asio::ip::tcp;
 #else
 namespace asio = boost::asio;
-using tcp = boost::asio::ip::tcp;
 #endif
 
 // The Beast layer uses one stream type. The selected transport is kept behind
