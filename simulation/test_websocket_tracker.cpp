@@ -189,9 +189,7 @@ TORRENT_TEST(websocket_tracker_retries_next_endpoint)
 	lt::aux::deadline_timer safety_timer(client_ios);
 
 	bool safety_timeout_fired = false;
-	// Replace the safety timer callback above with a flag so a failed retry
-	// can be distinguished from a connection attempt that never completes.
-	safety_timer.cancel();
+	// Record whether the safety timeout was needed to terminate the test.
 	safety_timer.expires_after(10s);
 	safety_timer.async_wait([&](error_code const& ec) {
 		if (ec)
