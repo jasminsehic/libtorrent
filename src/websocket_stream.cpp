@@ -29,6 +29,7 @@ see LICENSE file.
 
 #include <algorithm>
 #include <tuple>
+#include <type_traits>
 
 namespace libtorrent::aux {
 
@@ -38,12 +39,64 @@ namespace http = boost::beast::http;
 namespace error = boost::asio::error;
 using namespace std::placeholders;
 
+namespace {
+
+using transport_connect_handler = std::function<void(error_code const&)>;
+
+websocket_socket_type make_websocket_transport(
+	io_context& ios, std::shared_ptr<ssl::context> const& ssl_context, bool const use_ssl)
+{
+#if TORRENT_USE_SSL
+	if (use_ssl)
+		return websocket_socket_type(ssl_stream<tcp::socket>(ios, *ssl_context));
+#else
+	TORRENT_UNUSED(ssl_context);
+	TORRENT_UNUSED(use_ssl);
+#endif
+	return websocket_socket_type(tcp::socket(ios));
+}
+
+// Transport-specific connection setup stays below the Beast WebSocket layer.
+// This is the extension point for additional transports such as SOCKS5 and
+// HTTP CONNECT; the current implementation deliberately supports direct TCP
+// and TLS over TCP only.
+void async_connect_websocket_transport(
+	io_context& ios,
+	websocket_socket_type& socket,
+	tcp::endpoint const& endpoint,
+	std::string const& hostname,
+	transport_connect_handler handler)
+{
+	std::visit([&](auto& transport) {
+		using transport_type = std::decay_t<decltype(transport)>;
+#if TORRENT_USE_SSL
+		if constexpr (std::is_same_v<transport_type, ssl_stream<tcp::socket>>)
+		{
+			error_code ec;
+			transport.set_host_name(hostname, ec);
+			if (!ec)
+				transport.set_verify_callback(ssl::host_name_verification(hostname), ec);
+			if (ec)
+			{
+				post(ios, std::bind(std::move(handler), ec));
+				return;
+			}
+		}
+#else
+		TORRENT_UNUSED(ios);
+		TORRENT_UNUSED(hostname);
+#endif
+		transport.async_connect(endpoint, std::move(handler));
+	}, socket.var());
+}
+
+} // anonymous namespace
+
 websocket_stream::websocket_stream(
 	io_context& ios, resolver_interface& resolver, std::shared_ptr<ssl::context> ssl_ctx)
 	: m_io_service(ios)
 	, m_resolver(resolver)
 	, m_ssl_context(std::move(ssl_ctx))
-	, m_stream(std::in_place_type_t<stream_type>{}, ios)
 	, m_open(false)
 	, m_keepalive_timer(ios)
 {
@@ -61,7 +114,8 @@ void websocket_stream::close()
 	// beast's closing handshake can deadlock with an outstanding read, and
 	// would make shutdown depend on the tracker responding
 	error_code ec;
-	std::visit([&](auto& stream) { boost::beast::get_lowest_layer(stream).close(ec); }, m_stream);
+	if (m_stream)
+		m_stream->next_layer().lowest_layer().close(ec);
 }
 
 close_reason_t websocket_stream::get_close_reason()
@@ -106,20 +160,23 @@ void websocket_stream::do_connect(std::string url)
 	}
 #endif
 
-	if (protocol == "ws")
+	if (protocol != "ws" && protocol != "wss")
 	{
-		m_stream.emplace<stream_type>(m_io_service);
-	}
-	else if (protocol == "wss" && m_ssl_context)
-	{
-		m_stream.emplace<ssl_stream_type>(m_io_service, *m_ssl_context);
-	}
-	else {
 		if (auto handler = std::exchange(m_connect_handler, nullptr))
 			post(m_io_service, std::bind(std::move(handler), error::no_protocol_option));
 		return;
 	}
-
+#if !TORRENT_USE_SSL
+	if (protocol == "wss")
+#else
+	if (protocol == "wss" && !m_ssl_context)
+#endif
+	{
+		if (auto handler = std::exchange(m_connect_handler, nullptr))
+			post(m_io_service, std::bind(std::move(handler), error::no_protocol_option));
+		return;
+	}
+ 
 	if (port <= 0) port = protocol == "ws" ? 80 : 443;
 
 	if (!target.empty()) m_target = std::move(target);
@@ -164,65 +221,48 @@ void websocket_stream::on_resolve(error_code const& ec, std::vector<address> con
 void websocket_stream::do_tcp_connect(std::vector<tcp::endpoint> endpoints)
 {
 	m_endpoints = std::move(endpoints);
+	m_endpoint_index = 0;
+	connect_endpoint();
+}
 
-	auto* tcp_stream =
-		std::visit([](auto& stream) { return &boost::beast::get_lowest_layer(stream); }, m_stream);
+void websocket_stream::connect_endpoint()
+{
+	if (!m_connect_handler)
+		return;
+	TORRENT_ASSERT(m_endpoint_index < m_endpoints.size());
+
+	// Recreate the transport for each endpoint. This is particularly important
+	// for TLS: a failed handshake leaves the SSL stream unsuitable for reuse.
+	m_stream.reset();
+	m_stream.emplace(make_websocket_transport(
+		m_io_service, m_ssl_context, m_url.compare(0, 4, "wss:") == 0));
 
 	ADD_OUTSTANDING_ASYNC("websocket_stream::on_tcp_connect");
-	asio::async_connect(*tcp_stream,
-		m_endpoints.rbegin(),
-		m_endpoints.rend(),
+	async_connect_websocket_transport(m_io_service, m_stream->next_layer(),
+		m_endpoints[m_endpoint_index], m_hostname,
 		std::bind(&websocket_stream::on_tcp_connect, shared_from_this(), _1));
 }
 
 void websocket_stream::on_tcp_connect(error_code const& ec)
 {
 	COMPLETE_ASYNC("websocket_stream::on_tcp_connect");
-	if (ec)
-	{
-		if (auto handler = std::exchange(m_connect_handler, nullptr))
-			post(m_io_service, std::bind(std::move(handler), ec));
+
+	// close() clears the handler. Do not retry or start the WebSocket handshake
+	// after the caller has cancelled connection establishment.
+	if (!m_connect_handler)
 		return;
-	}
 
-	if (std::holds_alternative<ssl_stream_type>(m_stream)) do_ssl_handshake();
-	else do_handshake();
-}
-
-void websocket_stream::do_ssl_handshake()
-{
-	auto& ssl_stream = std::get<ssl_stream_type>(m_stream).next_layer();
-
-	error_code ec;
-	ssl::set_host_name(ssl::get_handle(ssl_stream), m_hostname, ec);
 	if (ec)
 	{
-		if (auto handler = std::exchange(m_connect_handler, nullptr))
-			post(m_io_service, std::bind(std::move(handler), ec));
-		return;
-	}
-
-	// match the certificate's subject against the hostname we connected to.
-	// this only takes effect when verify_peer is set on the SSL context;
-	// when the user has disabled validation this callback is not invoked.
-	ssl_stream.set_verify_callback(ssl::host_name_verification(m_hostname), ec);
-	if (ec)
-	{
-		if (auto handler = std::exchange(m_connect_handler, nullptr))
-			post(m_io_service, std::bind(std::move(handler), ec));
-		return;
-	}
-
-	ADD_OUTSTANDING_ASYNC("websocket_stream::on_ssl_handshake");
-	ssl_stream.async_handshake(ssl::stream_base::client
-			, std::bind(&websocket_stream::on_ssl_handshake, shared_from_this(), _1));
-}
-
-void websocket_stream::on_ssl_handshake(error_code const& ec)
-{
-	COMPLETE_ASYNC("websocket_stream::on_ssl_handshake");
-	if (ec)
-	{
+		if (++m_endpoint_index < m_endpoints.size())
+		{
+			auto const self = shared_from_this();
+			post(m_io_service, [self] {
+				if (self->m_connect_handler)
+					self->connect_endpoint();
+			});
+			return;
+		}
 		if (auto handler = std::exchange(m_connect_handler, nullptr))
 			post(m_io_service, std::bind(std::move(handler), ec));
 		return;
@@ -238,27 +278,20 @@ void websocket_stream::do_handshake()
 			if (!user_agent.empty()) req.set(http::field::user_agent, user_agent);
 		};
 
-	bool is_ssl = std::holds_alternative<ssl_stream_type>(m_stream);
+	bool const is_ssl = m_url.compare(0, 4, "wss:") == 0;
 	std::string host = m_hostname;
 	if((!is_ssl && m_port != 80) || (is_ssl &&  m_port != 443))
 		host += std::string(":") + std::to_string(m_port);
 
 	ADD_OUTSTANDING_ASYNC("websocket_stream::on_handshake");
-	std::visit([&](auto& stream)
-		{
 #if BOOST_VERSION >= 107000
-			stream.set_option(websocket::stream_base::decorator(user_agent_handler));
-			stream.async_handshake(host
-				, m_target
-				, std::bind(&websocket_stream::on_handshake, shared_from_this(), _1));
+	m_stream->set_option(websocket::stream_base::decorator(user_agent_handler));
+	m_stream->async_handshake(host, m_target,
+		std::bind(&websocket_stream::on_handshake, shared_from_this(), _1));
 #else
-			stream.async_handshake_ex(host
-				, m_target
-				, user_agent_handler
-				, std::bind(&websocket_stream::on_handshake, shared_from_this(), _1));
+	m_stream->async_handshake_ex(host, m_target, user_agent_handler,
+		std::bind(&websocket_stream::on_handshake, shared_from_this(), _1));
 #endif
-	}
-	, m_stream);
 }
 
 void websocket_stream::on_handshake(error_code const& ec)
@@ -304,12 +337,8 @@ void websocket_stream::on_keepalive(error_code ec)
 	if (ec || !m_open) return;
 
 	ADD_OUTSTANDING_ASYNC("websocket_stream::on_ping");
-	std::visit([&](auto& stream)
-		{
-			stream.async_ping({}, std::bind(&websocket_stream::on_ping
-				, shared_from_this(), _1));
-		}
-		, m_stream);
+	m_stream->async_ping({}, std::bind(&websocket_stream::on_ping
+		, shared_from_this(), _1));
 
 }
 
