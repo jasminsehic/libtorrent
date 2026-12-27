@@ -1276,6 +1276,26 @@ TORRENT_TEST(websocket_tracker_used_with_unused_proxy)
 	stop_websocket_server();
 }
 #if TORRENT_USE_SSL
+// A WSS tracker should complete its announce over the TLS transport when
+// certificate validation is disabled.
+TORRENT_TEST(websocket_tracker_wss)
+{
+	int const port = start_websocket_server(true);
+	settings_pack pack = websocket_tracker_settings();
+	pack.set_bool(settings_pack::validate_https_trackers, false);
+	{
+		lt::session s(pack);
+		add_websocket_tracker_torrent(s,
+			"tmp_websocket_tracker_wss",
+			"wss://localhost:" + std::to_string(port) + "/announce");
+		auto const counts = count_tracker_alerts(s, seconds(6));
+		TEST_EQUAL(counts.replies, 2);
+		TEST_EQUAL(counts.errors, 0);
+	}
+	stop_websocket_server();
+}
+
+#if TORRENT_USE_SSL
 // The bundled test certificate is self-signed. Validation must reject it
 // instead of silently accepting the TLS connection.
 TORRENT_TEST(websocket_tracker_certificate_validation)
