@@ -343,7 +343,6 @@ void websocket_stream::on_keepalive(error_code ec)
 
 	ADD_OUTSTANDING_ASYNC("websocket_stream::on_ping");
 	m_stream->async_ping({}, std::bind(&websocket_stream::on_ping, shared_from_this(), _1));
-
 }
 
 void websocket_stream::on_ping(error_code ec)
