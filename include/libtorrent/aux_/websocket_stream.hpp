@@ -91,6 +91,15 @@ using websocket_socket_type = polymorphic_socket<tcp::socket
 #endif
 >;
 
+// Beast's timeout path closes the lowest layer directly. Keep that operation
+// available for the transport adapter, including when its active alternative
+// is the SSL stream.
+inline void beast_close_socket(websocket_socket_type& socket)
+{
+	error_code ec;
+	socket.lowest_layer().close(ec);
+}
+
 } // namespace libtorrent::aux
 
 namespace boost {
