@@ -40,7 +40,7 @@ struct sim_ws_tracker
 {
 	using sim_tcp = sim::asio::ip::tcp;
 
-	sim_ws_tracker(sim::asio::io_context& ios, int port);
+	sim_ws_tracker(sim::asio::io_context& ios, int port, int expected_announces = 3);
 
 private:
 	static std::string extract_info_hash(std::string const& msg);
@@ -57,6 +57,7 @@ private:
 	boost::beast::flat_buffer m_buffer;
 	std::vector<std::string> m_received;
 	std::string m_response;
+	int m_expected_announces;
 };
 
 #endif // TORRENT_USE_RTC
