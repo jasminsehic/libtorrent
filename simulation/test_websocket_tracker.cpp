@@ -171,7 +171,7 @@ TORRENT_TEST(websocket_tracker_retries_next_endpoint)
 	sim::asio::io_context client_ios(sim, make_address_v4("10.0.0.1"));
 
 	int const port = 8080;
-	sim_ws_tracker tracker(server_ios, port);
+	sim_ws_tracker tracker(server_ios, port, 1);
 
 	lt::aux::session_settings sett;
 	tracker_manager_handler h{client_ios, sett};
@@ -202,14 +202,19 @@ TORRENT_TEST(websocket_tracker_retries_next_endpoint)
 
 	if (cb->responses.size() != 1 || !cb->errors.empty())
 	{
-		std::printf("websocket retry diagnostics: responses=%zu errors=%zu timeout=%d\\n"
-			, cb->responses.size(), cb->errors.size(), int(safety_timeout_fired));
+		std::printf("websocket retry diagnostics: responses=%zu errors=%zu timeout=%d\n",
+			cb->responses.size(),
+			cb->errors.size(),
+			int(safety_timeout_fired));
 		for (std::size_t i = 0; i < cb->errors.size(); ++i)
 		{
 			auto const& ec = cb->error_codes[i];
-			std::printf("  error[%zu]: value=%d category=%s message=%s operation=%d\\n"
-				, i, ec.value(), ec.category().name(), ec.message().c_str()
-				, int(cb->error_ops[i]));
+			std::printf("  error[%zu]: value=%d category=%s message=%s operation=%d\n",
+				i,
+				ec.value(),
+				ec.category().name(),
+				ec.message().c_str(),
+				int(cb->error_ops[i]));
 		}
 	}
 
