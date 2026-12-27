@@ -92,8 +92,8 @@ namespace {
 			struct tracker_response const&) override
 		{}
 		void tracker_request_error(tracker_request const&,
-			error_code const&,
-			operation_t,
+			error_code const& ec,
+			operation_t op,
 			const std::string&,
 			seconds32) override
 		{}
@@ -115,6 +115,8 @@ namespace {
 	{
 		std::vector<tracker_request> responses;
 		std::vector<tracker_request> errors;
+		std::vector<error_code> error_codes;
+		std::vector<operation_t> error_ops;
 
 		void tracker_response(tracker_request const& r,
 			address const&,
@@ -130,6 +132,8 @@ namespace {
 			seconds32) override
 		{
 			errors.push_back(r);
+			error_codes.push_back(ec);
+			error_ops.push_back(op);
 		}
 	};
 
