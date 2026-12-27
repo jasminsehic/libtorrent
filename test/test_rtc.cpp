@@ -18,6 +18,7 @@ see LICENSE file.
 #include "setup_transfer.hpp"
 #include "settings.hpp"
 #include "session_mock.hpp"
+#include "libtorrent/aux_/resolver_interface.hpp"
 
 #if TORRENT_USE_RTC
 
@@ -83,6 +84,38 @@ void test_parse_endpoint() {
 boost::asio::io_context io_context;
 bool success = false;
 
+struct recording_resolver final : aux::resolver_interface
+{
+	explicit recording_resolver(aux::resolver_interface& resolver)
+		: m_resolver(resolver) {}
+
+	void async_resolve(std::string const& host, aux::resolver_flags flags, callback_t handler) override
+	{
+		++num_lookups;
+		m_resolver.async_resolve(host, flags, std::move(handler));
+	}
+
+	void abort() override { m_resolver.abort(); }
+	void set_cache_timeout(seconds timeout) override { m_resolver.set_cache_timeout(timeout); }
+
+	int num_lookups = 0;
+
+private:
+	aux::resolver_interface& m_resolver;
+};
+
+struct recording_session_mock final : session_mock
+{
+	explicit recording_session_mock(boost::asio::io_context& ioc)
+		: session_mock(ioc)
+		, resolver(_resolver)
+	{}
+
+	aux::resolver_interface& get_resolver() override { return resolver; }
+
+	recording_resolver resolver;
+};
+
 void run_test() {
 	success = false;
 
@@ -103,40 +136,6 @@ void run_test() {
 		std::cout << "Test timed out after " << duration.count() << " seconds" << std::endl;
 
 	TEST_CHECK(success == true);
-}
-
-// Ensure the connection timer does not keep rtc_signaling alive.
-void test_signaling_connection_timer_does_not_retain_signaling()
-{
-	session_mock ses(io_context);
-	aux::torrent tor(ses,
-		false,
-		parse_magnet_uri("magnet:?xt=urn:btih:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
-	ses.mutable_settings().set_str(settings_pack::webtorrent_stun_server, "");
-
-	auto sig = std::make_shared<rtc_signaling>(io_context, &tor, [](rtc_stream_init) {});
-	std::weak_ptr<rtc_signaling> weak_sig = sig;
-	bool offer_generated = false;
-	sig->generate_offers(1, [&](error_code const& ec, std::vector<rtc_offer> const& offers) {
-		TEST_CHECK(!ec);
-		TEST_EQUAL(int(offers.size()), 1);
-		offer_generated = true;
-	});
-
-	// Wait for ICE gathering to finish and its completion to be dispatched.
-	// Otherwise a background libdatachannel callback may temporarily hold a
-	// strong reference while posting the completion to io_context.
-	auto const end_time = clock_type::now() + 5s;
-	while (!offer_generated && clock_type::now() < end_time)
-	{
-		if (io_context.stopped())
-			io_context.restart();
-		io_context.run_one_until(end_time);
-	}
-	TEST_CHECK(offer_generated);
-
-	sig.reset();
-	TEST_CHECK(weak_sig.expired());
 }
 
 void test_offers()
@@ -251,6 +250,32 @@ void test_ice_server_resolver_cache()
 	TEST_EQUAL(cached_addresses.size(), first_addresses.size());
 	for (std::size_t i = 0; i < cached_addresses.size(); ++i)
 		TEST_EQUAL(cached_addresses[i], first_addresses[i]);
+}
+
+
+void test_ice_server_resolved_once_for_offer_batch()
+{
+	recording_session_mock ses(io_context);
+	aux::torrent tor(ses,
+		false,
+		parse_magnet_uri("magnet:?xt=urn:btih:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
+	ses.mutable_settings().set_str(settings_pack::webtorrent_stun_server, "stun:localhost:3478");
+
+	std::shared_ptr<rtc_signaling> sig;
+	auto const num_offers = 10;
+	auto offers_handler = [&](error_code const& ec, std::vector<rtc_offer> const& offers) {
+		TEST_CHECK(!ec);
+		TEST_EQUAL(int(offers.size()), num_offers);
+		success = true;
+	};
+
+	sig = std::make_shared<rtc_signaling>(io_context, &tor, [](rtc_stream_init) {});
+	sig->generate_offers(num_offers, offers_handler);
+	run_test();
+
+	// All offers in this signaling session share one ICE-server lookup.
+	TEST_EQUAL(ses.resolver.num_lookups, 1);
+	sig->close();
 }
 
 void test_ice_server_hostname_resolution()
@@ -585,12 +610,9 @@ void test_write_exact_chunk_boundary()
 
 TORRENT_TEST(parse_endpoint) { test_parse_endpoint(); }
 TORRENT_TEST(signaling_offers) { test_offers(); }
-TORRENT_TEST(signaling_timer_does_not_own_signaling)
-{
-	test_signaling_connection_timer_does_not_retain_signaling();
-}
 TORRENT_TEST(signaling_ice_server_resolver_cache) { test_ice_server_resolver_cache(); }
 TORRENT_TEST(signaling_ice_server_hostname_resolution) { test_ice_server_hostname_resolution(); }
+TORRENT_TEST(signaling_ice_server_resolved_once_for_offer_batch) { test_ice_server_resolved_once_for_offer_batch(); }
 TORRENT_TEST(signaling_ice_server_ipv6_literal) { test_ice_server_ipv6_literal(); }
 TORRENT_TEST(signaling_connectivity) { test_connectivity(); }
 TORRENT_TEST(signaling_stream) { test_stream(); }

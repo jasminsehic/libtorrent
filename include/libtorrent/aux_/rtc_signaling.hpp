@@ -130,9 +130,10 @@ private:
 
 	rtc_offer_id generate_offer_id() const;
 
-	connection& create_connection(rtc_offer_id const& offer_id,
-		description_handler handler,
-		std::function<void(connection&)> ready_handler);
+	struct ice_server_config;
+	void refresh_ice_servers();
+	void schedule_ice_server_refresh();
+	connection& create_connection(rtc_offer_id const& offer_id, description_handler handler);
 	void on_generated_offer(error_code const& ec, rtc_offer offer);
 	void on_generated_answer(error_code const& ec, rtc_answer answer, rtc_offer offer);
 	void on_data_channel(error_code const& ec, rtc_offer_id offer_id, std::shared_ptr<rtc::DataChannel> dc);
@@ -140,6 +141,8 @@ private:
 	io_context& m_io_context;
 	torrent* m_torrent;
 	rtc_stream_handler m_rtc_stream_handler;
+	std::shared_ptr<ice_server_config> m_ice_servers;
+	deadline_timer m_ice_server_refresh_timer;
 
 	std::unordered_map<rtc_offer_id, connection, boost::hash<rtc_offer_id>> m_connections;
 	int m_num_incoming_connections = 0;
