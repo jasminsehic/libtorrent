@@ -15,7 +15,7 @@ see LICENSE file.
 #include <boost/json.hpp>
 #include "libtorrent/aux_/disable_warnings_pop.hpp"
 
-sim_ws_tracker::sim_ws_tracker(sim::asio::io_context& ios, int port, int expected_announces)
+sim_ws_tracker::sim_ws_tracker(sim::asio::io_context& ios, int port, std::size_t expected_announces)
 	: m_acceptor(ios)
 	, m_ws(ios)
 	, m_expected_announces(expected_announces)
@@ -57,7 +57,7 @@ void sim_ws_tracker::read_next()
 			return;
 
 		m_received.push_back(extract_info_hash(boost::beast::buffers_to_string(m_buffer.data())));
-		if (m_received.size() < std::size_t(m_expected_announces))
+		if (m_received.size() < m_expected_announces)
 		{
 			read_next();
 			return;
