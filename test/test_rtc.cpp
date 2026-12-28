@@ -295,9 +295,19 @@ void test_ice_server_resolved_once_for_offer_batch()
 	}
 	TEST_CHECK(!ses.resolver.resolved_addresses.empty());
 
+	// A subsequent batch is created after resolution has completed. Its
+	// PeerConnections must receive the cached numeric ICE server.
+	auto second_offers_handler = [&](error_code const& ec, std::vector<rtc_offer> const& offers) {
+		TEST_CHECK(!ec);
+		TEST_EQUAL(int(offers.size()), 1);
+		success = true;
+	};
+	sig->generate_offers(1, second_offers_handler);
+	run_test();
+	TEST_EQUAL(ses.resolver.num_lookups, 1);
+
 	// Verify the same configuration builder used by create_connection() passes
-	// the resolved numeric address and port to each PeerConnection.
-	TEST_CHECK(!ses.resolver.resolved_addresses.empty());
+	// the resolver's numeric addresses and port to each PeerConnection.
 	std::vector<std::string> resolved_hosts;
 	for (auto const& addr : ses.resolver.resolved_addresses)
 		resolved_hosts.push_back(addr.to_string());
