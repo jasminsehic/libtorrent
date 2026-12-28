@@ -63,7 +63,8 @@ std::vector<rtc::IceServer> make_resolved_ice_servers(
 		if (server.type == rtc::IceServer::Type::Stun)
 			result.emplace_back(host, server.port);
 		else
-			result.emplace_back(host, server.port, server.username, server.password, server.relayType);
+			result.emplace_back(
+				host, server.port, server.username, server.password, server.relayType);
 	}
 	return result;
 }
@@ -151,8 +152,8 @@ void rtc_signaling::refresh_ice_servers()
 						hosts.reserve(addresses.size());
 						for (auto const& addr : addresses)
 							hosts.push_back(addr.to_string());
-						signaling->m_ice_servers->servers = make_resolved_ice_servers(
-							resolved_ice_server, hosts);
+						signaling->m_ice_servers->servers =
+							make_resolved_ice_servers(resolved_ice_server, hosts);
 						signaling->schedule_ice_server_refresh();
 					});
 			});
