@@ -54,6 +54,20 @@ struct rtc_signaling::ice_server_config
 	std::uint64_t generation = 0;
 };
 
+std::vector<rtc::IceServer> make_resolved_ice_servers(
+	rtc::IceServer const& server, std::vector<std::string> const& hosts)
+{
+	std::vector<rtc::IceServer> result;
+	for (auto const& host : hosts)
+	{
+		if (server.type == rtc::IceServer::Type::Stun)
+			result.emplace_back(host, server.port);
+		else
+			result.emplace_back(host, server.port, server.username, server.password, server.relayType);
+	}
+	return result;
+}
+
 rtc::Configuration make_rtc_configuration(std::vector<rtc::IceServer> const& servers)
 {
 	rtc::Configuration config;
@@ -129,19 +143,12 @@ void rtc_signaling::refresh_ice_servers()
 							return;
 						}
 
+						std::vector<std::string> hosts;
+						hosts.reserve(addresses.size());
 						for (auto const& addr : addresses)
-						{
-							std::string const host = addr.to_string();
-							if (resolved_ice_server.type == rtc::IceServer::Type::Stun)
-								signaling->m_ice_servers->servers.emplace_back(
-									host, resolved_ice_server.port);
-							else
-								signaling->m_ice_servers->servers.emplace_back(host,
-									resolved_ice_server.port,
-									resolved_ice_server.username,
-									resolved_ice_server.password,
-									resolved_ice_server.relayType);
-						}
+							hosts.push_back(addr.to_string());
+						signaling->m_ice_servers->servers = make_resolved_ice_servers(
+							resolved_ice_server, hosts);
 						signaling->schedule_ice_server_refresh();
 					});
 			});
