@@ -54,6 +54,13 @@ struct rtc_signaling::ice_server_config
 	std::uint64_t generation = 0;
 };
 
+rtc::Configuration make_rtc_configuration(std::vector<rtc::IceServer> const& servers)
+{
+	rtc::Configuration config;
+	config.iceServers = servers;
+	return config;
+}
+
 void rtc_signaling::schedule_ice_server_refresh()
 {
 	// Match the session resolver's default cache lifetime so DNS changes
@@ -87,14 +94,11 @@ void rtc_signaling::refresh_ice_servers()
 	{
 		rtc::IceServer ice_server(url);
 
-		// TURN over TLS must retain its hostname for SNI and certificate
-		// verification. Leave it to the RTC backend to resolve this entry.
+		// The selected libjuice ICE backend does not support TURN over TLS.
+		// Ignore TURNS rather than passing an unusable server to the RTC backend.
 		if (ice_server.type == rtc::IceServer::Type::Turn
 			&& ice_server.relayType == rtc::IceServer::RelayType::TurnTls)
-		{
-			m_ice_servers->servers.push_back(std::move(ice_server));
 			return;
-		}
 
 		m_torrent->session().get_resolver().async_resolve(ice_server.hostname,
 			resolver_interface::abort_on_shutdown,
@@ -266,6 +270,7 @@ rtc_offer_id rtc_signaling::generate_offer_id() const
 
 void rtc_signaling::generate_offers(int count, offers_handler handler)
 {
+	refresh_ice_servers();
 #ifndef TORRENT_DISABLE_LOGGING
 	debug_log("*** RTC signaling generating %d offers", count);
 #endif
@@ -316,6 +321,7 @@ void rtc_signaling::generate_offers(int count, offers_handler handler)
 
 void rtc_signaling::process_offer(rtc_offer const& offer)
 {
+	refresh_ice_servers();
 	if (m_connections.find(offer.id) != m_connections.end())
 	{
 #ifndef TORRENT_DISABLE_LOGGING
@@ -420,7 +426,6 @@ void rtc_signaling::process_answer(rtc_answer const& answer)
 
 rtc_signaling::connection& rtc_signaling::create_connection(rtc_offer_id const& offer_id, description_handler handler)
 {
-	refresh_ice_servers();
 	if (auto it = m_connections.find(offer_id); it != m_connections.end())
 		return it->second;
 
@@ -428,10 +433,7 @@ rtc_signaling::connection& rtc_signaling::create_connection(rtc_offer_id const& 
 	debug_log("*** RTC signaling creating connection");
 #endif
 
-	rtc::Configuration config;
-	for (auto const& server : m_ice_servers->servers)
-		config.iceServers.emplace_back(server);
-
+	auto const config = make_rtc_configuration(m_ice_servers->servers);
 	auto pc = std::make_shared<rtc::PeerConnection>(config);
 	pc->onStateChange([weak_this = weak_from_this(), weak_pc = make_weak_ptr(pc), offer_id, handler]
 		(rtc::PeerConnection::State state)
