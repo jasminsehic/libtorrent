@@ -115,7 +115,6 @@ void rtc_signaling::refresh_ice_servers()
 			&& ice_server.relayType == rtc::IceServer::RelayType::TurnTls)
 		{
 			m_ice_servers->servers.push_back(std::move(ice_server));
-			schedule_ice_server_refresh();
 			return;
 		}
 
