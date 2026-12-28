@@ -94,13 +94,20 @@ struct recording_resolver final : aux::resolver_interface
 		std::string const& host, aux::resolver_flags flags, callback_t handler) override
 	{
 		++num_lookups;
-		m_resolver.async_resolve(host, flags, std::move(handler));
+		m_resolver.async_resolve(host, flags,
+			[this, handler = std::move(handler)](
+				error_code const& ec, std::vector<address> const& addresses) mutable {
+				if (!ec)
+					resolved_addresses = addresses;
+				handler(ec, addresses);
+			});
 	}
 
 	void abort() override { m_resolver.abort(); }
 	void set_cache_timeout(seconds timeout) override { m_resolver.set_cache_timeout(timeout); }
 
 	int num_lookups = 0;
+	std::vector<address> resolved_addresses;
 
 private:
 	aux::resolver_interface& m_resolver;
@@ -280,14 +287,21 @@ void test_ice_server_resolved_once_for_offer_batch()
 
 	// Verify the same configuration builder used by create_connection() passes
 	// the resolved numeric address and port to each PeerConnection.
+	TEST_CHECK(!ses.resolver.resolved_addresses.empty());
+	std::vector<std::string> resolved_hosts;
+	for (auto const& addr : ses.resolver.resolved_addresses)
+		resolved_hosts.push_back(addr.to_string());
+
 	rtc::IceServer parsed_server("stun:localhost:3478");
-	auto resolved_servers = aux::make_resolved_ice_servers(
-		parsed_server, std::vector<std::string>{"127.0.0.1"});
+	auto resolved_servers = aux::make_resolved_ice_servers(parsed_server, resolved_hosts);
 	auto const config = aux::make_rtc_configuration(resolved_servers);
-	TEST_EQUAL(config.iceServers.size(), 1);
-	TEST_EQUAL(config.iceServers.front().hostname, "127.0.0.1");
-	TEST_EQUAL(config.iceServers.front().port, 3478);
-	TEST_EQUAL(config.iceServers.front().type, rtc::IceServer::Type::Stun);
+	TEST_EQUAL(config.iceServers.size(), resolved_hosts.size());
+	for (std::size_t i = 0; i < resolved_hosts.size(); ++i)
+	{
+		TEST_EQUAL(config.iceServers[i].hostname, resolved_hosts[i]);
+		TEST_EQUAL(config.iceServers[i].port, 3478);
+		TEST_CHECK(config.iceServers[i].type == rtc::IceServer::Type::Stun);
+	}
 	sig->close();
 }
 
