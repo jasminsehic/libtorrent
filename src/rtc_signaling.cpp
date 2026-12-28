@@ -108,11 +108,16 @@ void rtc_signaling::refresh_ice_servers()
 	{
 		rtc::IceServer ice_server(url);
 
-		// The selected libjuice ICE backend does not support TURN over TLS.
-		// Ignore TURNS rather than passing an unusable server to the RTC backend.
+		// Keep TURNS URLs intact for libdatachannel/libjuice. In particular,
+		// do not resolve the hostname here: the RTC backend needs it for TLS
+		// server-name verification and owns TURNS resolution/connection setup.
 		if (ice_server.type == rtc::IceServer::Type::Turn
 			&& ice_server.relayType == rtc::IceServer::RelayType::TurnTls)
+		{
+			m_ice_servers->servers.push_back(std::move(ice_server));
+			schedule_ice_server_refresh();
 			return;
+		}
 
 		m_torrent->session().get_resolver().async_resolve(ice_server.hostname,
 			resolver_interface::abort_on_shutdown,
