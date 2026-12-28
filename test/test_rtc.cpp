@@ -277,6 +277,16 @@ void test_ice_server_resolved_once_for_offer_batch()
 
 	// All offers in this signaling session share one ICE-server lookup.
 	TEST_EQUAL(ses.resolver.num_lookups, 1);
+
+	// Verify the same configuration builder used by create_connection() passes
+	// the resolved numeric address and port to each PeerConnection.
+	std::vector<rtc::IceServer> resolved_servers;
+	resolved_servers.emplace_back("127.0.0.1", 3478);
+	auto const config = aux::make_rtc_configuration(resolved_servers);
+	TEST_EQUAL(config.iceServers.size(), 1);
+	TEST_EQUAL(config.iceServers.front().hostname, "127.0.0.1");
+	TEST_EQUAL(config.iceServers.front().port, 3478);
+	TEST_EQUAL(config.iceServers.front().type, rtc::IceServer::Type::Stun);
 	sig->close();
 }
 
