@@ -94,7 +94,8 @@ struct recording_resolver final : aux::resolver_interface
 		std::string const& host, aux::resolver_flags flags, callback_t handler) override
 	{
 		++num_lookups;
-		m_resolver.async_resolve(host, flags,
+		m_resolver.async_resolve(host,
+			flags,
 			[this, handler = std::move(handler)](
 				error_code const& ec, std::vector<address> const& addresses) mutable {
 				if (!ec)
