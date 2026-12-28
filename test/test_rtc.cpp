@@ -336,6 +336,28 @@ void test_ice_server_hostname_resolution()
 
 void test_ice_server_ipv6_literal() { test_stun_uri("stun:[::1]:3478?transport=udp"); }
 
+void test_turns_ignored()
+{
+	recording_session_mock ses(io_context);
+	aux::torrent tor(ses,
+		false,
+		parse_magnet_uri("magnet:?xt=urn:btih:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
+	ses.mutable_settings().set_str(settings_pack::webtorrent_stun_server, "turns:localhost:5349");
+
+	auto sig = std::make_shared<rtc_signaling>(io_context, &tor, [](rtc_stream_init) {});
+	sig->generate_offers(1, [&](error_code const& ec, std::vector<rtc_offer> const& offers) {
+		TEST_CHECK(!ec);
+		TEST_EQUAL(int(offers.size()), 1);
+		success = true;
+	});
+	run_test();
+
+	// The selected libjuice backend does not support TURN over TLS, so it
+	// must not be passed to the RTC backend or resolved locally.
+	TEST_EQUAL(ses.resolver.num_lookups, 0);
+	sig->close();
+}
+
 void test_connectivity()
 {
 	time_point const start_time = clock_type::now();
@@ -664,6 +686,7 @@ TORRENT_TEST(signaling_ice_server_resolved_once_for_offer_batch)
 	test_ice_server_resolved_once_for_offer_batch();
 }
 TORRENT_TEST(signaling_ice_server_ipv6_literal) { test_ice_server_ipv6_literal(); }
+TORRENT_TEST(signaling_turns_ignored) { test_turns_ignored(); }
 TORRENT_TEST(signaling_connectivity) { test_connectivity(); }
 TORRENT_TEST(signaling_stream) { test_stream(); }
 TORRENT_TEST(write_exact_chunk_boundary) { test_write_exact_chunk_boundary(); }
