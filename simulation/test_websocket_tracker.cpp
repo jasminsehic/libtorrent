@@ -126,8 +126,8 @@ namespace {
 			responses.push_back(r);
 		}
 		void tracker_request_error(tracker_request const& r,
-			error_code const&,
-			operation_t,
+			error_code const& ec,
+			operation_t op,
 			std::string const&,
 			seconds32) override
 		{
