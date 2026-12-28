@@ -82,9 +82,13 @@ jobs:
       - name: checkout
         uses: actions/checkout@v6
         with:
-           submodules: recursive
+           submodules: true
            fetch-depth: 1
            filter: tree:0
+
+      - name: checkout WebTorrent dependencies
+        if: hashFiles('deps/libdatachannel/CMakeLists.txt') != ''
+        run: git submodule update --init --recursive deps/libdatachannel
 
       - uses: Chocobo1/setup-ccache-action@v1
         with:
