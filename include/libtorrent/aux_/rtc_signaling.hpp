@@ -38,6 +38,8 @@ see LICENSE file.
 namespace rtc {
 	class PeerConnection;
 	class DataChannel;
+	struct Configuration;
+	struct IceServer;
 }
 
 namespace libtorrent {
@@ -48,6 +50,10 @@ struct torrent;
 namespace aux {
 
 struct rtc_stream_init;
+
+// Build the configuration passed to each libdatachannel PeerConnection.
+TORRENT_EXTRA_EXPORT rtc::Configuration make_rtc_configuration(
+	std::vector<rtc::IceServer> const& servers);
 
 constexpr int RTC_OFFER_ID_LEN = 20;
 constexpr std::size_t RTC_MAX_SDP_SIZE = 64 * 1024;
