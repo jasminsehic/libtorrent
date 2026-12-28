@@ -23,6 +23,7 @@ see LICENSE file.
 #include "libtorrent/io_context.hpp"
 #include "libtorrent/aux_/ssl.hpp"
 #include "libtorrent/aux_/throw.hpp"
+#include "libtorrent/aux_/proxy_base.hpp"
 
 #include <boost/system/system_error.hpp>
 

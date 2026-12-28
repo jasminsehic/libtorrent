@@ -86,6 +86,10 @@ jobs:
            fetch-depth: 1
            filter: tree:0
 
+      - name: checkout WebTorrent dependencies
+        if: hashFiles('deps/libdatachannel/CMakeLists.txt') != ''
+        run: git submodule update --init --recursive deps/libdatachannel
+
       - uses: Chocobo1/setup-ccache-action@v1
         with:
           override_cache_key: ccache-macos-sim-${{ github.base_ref }}

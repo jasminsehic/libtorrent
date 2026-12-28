@@ -22,6 +22,7 @@ see LICENSE file.
 #include "libtorrent/aux_/io_bytes.hpp"
 #include "libtorrent/io_context.hpp"
 #include "libtorrent/aux_/resolver_interface.hpp"
+#include "libtorrent/aux_/polymorphic_socket.hpp"
 #include "libtorrent/aux_/ssl.hpp"
 #include "libtorrent/aux_/ssl_stream.hpp"
 #include "libtorrent/time.hpp"
@@ -30,6 +31,7 @@ see LICENSE file.
 
 #include "libtorrent/aux_/disable_warnings_push.hpp"
 #include <boost/asio/ip/tcp.hpp>
+#include <boost/asio/post.hpp>
 #include <boost/beast/core.hpp>
 #include <boost/beast/websocket.hpp>
 #include "libtorrent/aux_/disable_warnings_pop.hpp"
@@ -38,6 +40,8 @@ see LICENSE file.
 #include <vector>
 #include <string>
 #include <variant>
+#include <optional>
+#include <type_traits>
 
 namespace boost {
 namespace beast {
@@ -72,11 +76,84 @@ namespace websocket = boost::beast::websocket;
 
 #if defined TORRENT_BUILD_SIMULATOR
 namespace asio = sim::asio;
-using tcp = sim::asio::ip::tcp;
 #else
 namespace asio = boost::asio;
-using tcp = boost::asio::ip::tcp;
 #endif
+
+// The Beast layer uses one stream type. The selected transport is kept behind
+// this internal adapter so additional transports can be added without changing
+// the WebSocket stream itself.
+using websocket_socket_type = polymorphic_socket<tcp::socket
+#if TORRENT_USE_SSL
+	,
+	ssl_stream<tcp::socket>
+#endif
+	>;
+
+// Beast's timeout path closes the lowest layer directly. Keep that operation
+// available for the transport adapter, including when its active alternative
+// is the SSL stream.
+inline void beast_close_socket(websocket_socket_type& socket)
+{
+	error_code ec;
+	socket.lowest_layer().close(ec);
+}
+
+} // namespace libtorrent::aux
+
+namespace boost {
+namespace beast {
+namespace websocket {
+
+template <typename T>
+struct is_libtorrent_ssl_stream : std::false_type
+{};
+
+#if TORRENT_USE_SSL
+template <typename T>
+struct is_libtorrent_ssl_stream<lt::aux::ssl_stream<T>> : std::true_type
+{};
+#endif
+
+inline void teardown(role_type, lt::aux::websocket_socket_type& stream, error_code& ec)
+{
+	std::visit(
+		[&](auto& transport) {
+			using transport_type = std::decay_t<decltype(transport)>;
+			if constexpr (is_libtorrent_ssl_stream<transport_type>::value)
+				transport.shutdown(ec);
+			else
+				transport.close(ec);
+		},
+		stream.var());
+}
+
+template <class Handler>
+void async_teardown(role_type, lt::aux::websocket_socket_type& stream, Handler&& handler)
+{
+	std::visit(
+		[&](auto& transport) {
+			using transport_type = std::decay_t<decltype(transport)>;
+			if constexpr (is_libtorrent_ssl_stream<transport_type>::value)
+				transport.async_shutdown(std::forward<Handler>(handler));
+			else
+			{
+				error_code ec;
+				transport.close(ec);
+				boost::asio::post(stream.get_executor(),
+					[completion_handler = std::forward<Handler>(handler), ec]() mutable {
+						completion_handler(ec);
+					});
+			}
+		},
+		stream.var());
+}
+
+} // websocket
+} // beast
+} // boost
+
+namespace libtorrent::aux {
 
 struct TORRENT_EXTRA_EXPORT websocket_stream
 	: std::enable_shared_from_this<websocket_stream>
@@ -134,14 +211,12 @@ struct TORRENT_EXTRA_EXPORT websocket_stream
 		}
 
 		ADD_OUTSTANDING_ASYNC("websocket_stream::on_read");
-		std::visit([&](auto &stream)
-		{
-			stream.async_read(buffer, std::bind(&websocket_stream::on_read
-					, shared_from_this()
-					, _1, _2
-					, read_handler(std::forward<Handler>(handler))));
-		}
-		, m_stream);
+		m_stream->async_read(buffer,
+			std::bind(&websocket_stream::on_read,
+				shared_from_this(),
+				_1,
+				_2,
+				read_handler(std::forward<Handler>(handler))));
 	}
 
 	template <class Const_Buffer, class Handler>
@@ -160,14 +235,12 @@ struct TORRENT_EXTRA_EXPORT websocket_stream
 		m_keepalive_timer.cancel();
 
 		ADD_OUTSTANDING_ASYNC("websocket_stream::on_write");
-		std::visit([&](auto &stream)
-		{
-			stream.async_write(buffer, std::bind(&websocket_stream::on_write
-					, shared_from_this()
-					, _1 , _2
-					, write_handler(std::forward<Handler>(handler))));
-		}
-		, m_stream);
+		m_stream->async_write(buffer,
+			std::bind(&websocket_stream::on_write,
+				shared_from_this(),
+				_1,
+				_2,
+				write_handler(std::forward<Handler>(handler))));
 	}
 
 private:
@@ -175,9 +248,8 @@ private:
 	void do_resolve(std::string hostname, std::uint16_t port);
 	void on_resolve(error_code const& ec, std::vector<address> const& addresses);
 	void do_tcp_connect(std::vector<tcp::endpoint> endpoints);
+	void connect_endpoint();
 	void on_tcp_connect(error_code const& ec);
-	void do_ssl_handshake();
-	void on_ssl_handshake(error_code const& ec);
 	void do_handshake();
 	void on_handshake(error_code const& ec);
 	void on_read(error_code ec, std::size_t bytes_read, read_handler handler);
@@ -192,9 +264,8 @@ private:
 	// handlers can keep this stream alive past whoever created it
 	std::shared_ptr<ssl::context> m_ssl_context;
 
-	using stream_type = websocket::stream<tcp::socket>;
-	using ssl_stream_type = websocket::stream<ssl::stream<tcp::socket>>;
-	std::variant<stream_type, ssl_stream_type> m_stream;
+	using stream_type = websocket::stream<websocket_socket_type>;
+	std::optional<stream_type> m_stream;
 
 	std::string m_url;
 	std::string m_hostname;
@@ -202,6 +273,7 @@ private:
 	std::string m_target;
 	std::string m_user_agent;
 	std::vector<tcp::endpoint> m_endpoints;
+	std::size_t m_endpoint_index = 0;
 
 	connect_handler m_connect_handler;
 
