@@ -285,6 +285,16 @@ void test_ice_server_resolved_once_for_offer_batch()
 	// All offers in this signaling session share one ICE-server lookup.
 	TEST_EQUAL(ses.resolver.num_lookups, 1);
 
+	// The resolver callback is independent of ICE gathering completion.
+	auto const resolver_deadline = clock_type::now() + 5s;
+	while (ses.resolver.resolved_addresses.empty() && clock_type::now() < resolver_deadline)
+	{
+		if (io_context.stopped())
+			io_context.restart();
+		io_context.run_one_until(resolver_deadline);
+	}
+	TEST_CHECK(!ses.resolver.resolved_addresses.empty());
+
 	// Verify the same configuration builder used by create_connection() passes
 	// the resolved numeric address and port to each PeerConnection.
 	TEST_CHECK(!ses.resolver.resolved_addresses.empty());
