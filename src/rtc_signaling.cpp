@@ -21,12 +21,14 @@ see LICENSE file.
 #include "libtorrent/aux_/rtc_signaling.hpp"
 #include "libtorrent/aux_/rtc_stream.hpp"
 #include "libtorrent/aux_/session_interface.hpp"
+#include "libtorrent/aux_/resolver_interface.hpp"
 
 #include "libtorrent/aux_/disable_warnings_push.hpp"
 #include <rtc/rtc.hpp>
 #include "libtorrent/aux_/disable_warnings_pop.hpp"
 
 #include <cstdarg>
+#include <cstdint>
 #include <utility>
 #include <sstream>
 #include <mutex>
@@ -42,6 +44,130 @@ namespace errc = boost::system::errc;
 namespace {
 
 template <class T> std::weak_ptr<T> make_weak_ptr(std::shared_ptr<T> ptr) { return ptr; }
+
+}
+
+struct rtc_signaling::ice_server_config
+{
+	std::string configured_url;
+	std::vector<rtc::IceServer> servers;
+	std::uint64_t generation = 0;
+};
+
+std::vector<rtc::IceServer> make_resolved_ice_servers(
+	rtc::IceServer const& server, std::vector<std::string> const& hosts)
+{
+	std::vector<rtc::IceServer> result;
+	for (auto const& host : hosts)
+	{
+		if (server.type == rtc::IceServer::Type::Stun)
+			result.emplace_back(host, server.port);
+		else
+			result.emplace_back(
+				host, server.port, server.username, server.password, server.relayType);
+	}
+	return result;
+}
+
+rtc::Configuration make_rtc_configuration(std::vector<rtc::IceServer> const& servers)
+{
+	rtc::Configuration config;
+	config.iceServers = servers;
+	return config;
+}
+
+void rtc_signaling::schedule_ice_server_refresh()
+{
+	// Match the session resolver's default cache lifetime so DNS changes
+	// are picked up without resolving the ICE hostname for every peer.
+	m_ice_server_refresh_timer.expires_after(seconds(1200));
+	m_ice_server_refresh_timer.async_wait([weak_this = weak_from_this()](error_code const& ec) {
+		if (ec)
+			return;
+		auto self = weak_this.lock();
+		if (!self)
+			return;
+		self->m_ice_servers->configured_url.clear();
+		self->refresh_ice_servers();
+	});
+}
+
+void rtc_signaling::refresh_ice_servers()
+{
+	std::string const url = m_torrent->settings().get_str(settings_pack::webtorrent_stun_server);
+	if (url == m_ice_servers->configured_url)
+		return;
+
+	m_ice_server_refresh_timer.cancel();
+	m_ice_servers->configured_url = url;
+	std::uint64_t const generation = ++m_ice_servers->generation;
+	m_ice_servers->servers.clear();
+	if (url.empty())
+		return;
+
+	try
+	{
+		rtc::IceServer ice_server(url);
+
+		// Keep TURNS URLs intact for libdatachannel/libjuice. In particular,
+		// do not resolve the hostname here: the RTC backend needs it for TLS
+		// server-name verification and owns TURNS resolution/connection setup.
+		if (ice_server.type == rtc::IceServer::Type::Turn
+			&& ice_server.relayType == rtc::IceServer::RelayType::TurnTls)
+		{
+			m_ice_servers->servers.push_back(std::move(ice_server));
+			return;
+		}
+
+		m_torrent->session().get_resolver().async_resolve(ice_server.hostname,
+			resolver_interface::abort_on_shutdown,
+			[weak_this = weak_from_this(),
+				url,
+				generation,
+				resolved_server = std::move(ice_server)](
+				error_code const& ec, std::vector<address> const& addresses) mutable {
+				auto self = weak_this.lock();
+				if (!self)
+					return;
+
+				post(self->m_io_context,
+					[weak_this,
+						url,
+						generation,
+						resolved_ice_server = std::move(resolved_server),
+						ec,
+						addresses]() mutable {
+						auto signaling = weak_this.lock();
+						if (!signaling || signaling->m_ice_servers->configured_url != url
+							|| signaling->m_ice_servers->generation != generation)
+							return;
+
+						if (ec || addresses.empty())
+						{
+							signaling->schedule_ice_server_refresh();
+							return;
+						}
+
+						std::vector<std::string> hosts;
+						hosts.reserve(addresses.size());
+						for (auto const& addr : addresses)
+							hosts.push_back(addr.to_string());
+						signaling->m_ice_servers->servers =
+							make_resolved_ice_servers(resolved_ice_server, hosts);
+						signaling->schedule_ice_server_refresh();
+					});
+			});
+	}
+	catch (std::exception const&)
+	{
+#ifndef TORRENT_DISABLE_LOGGING
+		debug_log("*** Ignoring invalid WebTorrent ICE server URI");
+#endif
+	}
+}
+
+
+namespace {
 
 #if DEBUG_RTC
 class rtc_log_appender
@@ -93,6 +219,8 @@ rtc_signaling::rtc_signaling(io_context& ioc, torrent* t, rtc_stream_handler han
 	: m_io_context(ioc)
 	, m_torrent(t)
 	, m_rtc_stream_handler(std::move(handler))
+	, m_ice_servers(std::make_shared<ice_server_config>())
+	, m_ice_server_refresh_timer(ioc)
 {
 #ifndef TORRENT_DISABLE_LOGGING
 	debug_log("*** RTC signaling created");
@@ -154,6 +282,7 @@ rtc_offer_id rtc_signaling::generate_offer_id() const
 
 void rtc_signaling::generate_offers(int count, offers_handler handler)
 {
+	refresh_ice_servers();
 #ifndef TORRENT_DISABLE_LOGGING
 	debug_log("*** RTC signaling generating %d offers", count);
 #endif
@@ -204,6 +333,7 @@ void rtc_signaling::generate_offers(int count, offers_handler handler)
 
 void rtc_signaling::process_offer(rtc_offer const& offer)
 {
+	refresh_ice_servers();
 	if (m_connections.find(offer.id) != m_connections.end())
 	{
 #ifndef TORRENT_DISABLE_LOGGING
@@ -315,11 +445,7 @@ rtc_signaling::connection& rtc_signaling::create_connection(rtc_offer_id const& 
 	debug_log("*** RTC signaling creating connection");
 #endif
 
-	rtc::Configuration config;
-	std::string stun_server = m_torrent->settings().get_str(settings_pack::webtorrent_stun_server);
-	if (!stun_server.empty())
-		config.iceServers.emplace_back(std::move(stun_server));
-
+	auto const config = make_rtc_configuration(m_ice_servers->servers);
 	auto pc = std::make_shared<rtc::PeerConnection>(config);
 	pc->onStateChange([weak_this = weak_from_this(), weak_pc = make_weak_ptr(pc), offer_id, handler]
 		(rtc::PeerConnection::State state)

@@ -18,6 +18,7 @@ see LICENSE file.
 #include "setup_transfer.hpp"
 #include "settings.hpp"
 #include "session_mock.hpp"
+#include "libtorrent/aux_/resolver_interface.hpp"
 
 #if TORRENT_USE_RTC
 
@@ -83,6 +84,48 @@ void test_parse_endpoint() {
 boost::asio::io_context io_context;
 bool success = false;
 
+struct recording_resolver final : aux::resolver_interface
+{
+	explicit recording_resolver(aux::resolver_interface& resolver)
+		: m_resolver(resolver)
+	{}
+
+	void async_resolve(
+		std::string const& host, aux::resolver_flags flags, callback_t handler) override
+	{
+		++num_lookups;
+		m_resolver.async_resolve(host,
+			flags,
+			[this, handler = std::move(handler)](
+				error_code const& ec, std::vector<address> const& addresses) mutable {
+				if (!ec)
+					resolved_addresses = addresses;
+				handler(ec, addresses);
+			});
+	}
+
+	void abort() override { m_resolver.abort(); }
+	void set_cache_timeout(seconds timeout) override { m_resolver.set_cache_timeout(timeout); }
+
+	int num_lookups = 0;
+	std::vector<address> resolved_addresses;
+
+private:
+	aux::resolver_interface& m_resolver;
+};
+
+struct recording_session_mock final : session_mock
+{
+	explicit recording_session_mock(boost::asio::io_context& ioc)
+		: session_mock(ioc)
+		, resolver(_resolver)
+	{}
+
+	aux::resolver_interface& get_resolver() override { return resolver; }
+
+	recording_resolver resolver;
+};
+
 void run_test() {
 	success = false;
 
@@ -93,7 +136,8 @@ void run_test() {
 		// restart() requires stopped() == true; outstanding per-connection
 		// timers mean that isn't always the case, so check rather than
 		// calling it unconditionally
-		if (io_context.stopped()) io_context.restart();
+		if (io_context.stopped())
+			io_context.restart();
 		io_context.run_one_until(end_time);
 	}
 	while (!success && clock_type::now() < end_time);
@@ -109,7 +153,9 @@ void test_offers()
 	time_point const start_time = clock_type::now();
 
 	session_mock ses(io_context);
-	aux::torrent tor(ses, false, parse_magnet_uri("magnet:?xt=urn:btih:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
+	aux::torrent tor(ses,
+		false,
+		parse_magnet_uri("magnet:?xt=urn:btih:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
 
 	std::shared_ptr<rtc_signaling> sig;
 
@@ -139,6 +185,187 @@ void test_offers()
 	sig->close();
 }
 
+// Exercise the session resolver path without depending on an external DNS
+// service or STUN server. localhost is resolved by the local resolver and
+// ICE gathering can still complete using host candidates.
+void test_stun_uri(std::string const& uri)
+{
+	time_point const start_time = clock_type::now();
+
+	session_mock ses(io_context);
+	aux::torrent tor(ses,
+		false,
+		parse_magnet_uri("magnet:?xt=urn:btih:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
+	ses.mutable_settings().set_str(settings_pack::webtorrent_stun_server, uri);
+
+	std::shared_ptr<rtc_signaling> sig;
+	auto offers_handler = [&](error_code const& ec, std::vector<rtc_offer> offers) {
+		TEST_CHECK(!ec);
+		TEST_EQUAL(int(offers.size()), 1);
+		success = true;
+	};
+	auto handler = [&](rtc_stream_init) {};
+
+	sig = std::make_shared<rtc_signaling>(io_context, &tor, handler);
+	sig->generate_offers(1, offers_handler);
+	run_test();
+
+	ses.print_alerts(start_time);
+	sig->close();
+}
+
+void test_ice_server_resolver_cache()
+{
+	session_mock ses(io_context);
+	bool first_complete = false;
+	std::vector<address> first_addresses;
+	ses._resolver.async_resolve("localhost",
+		aux::resolver_interface::abort_on_shutdown,
+		[&](error_code const& ec, std::vector<address> const& addresses) {
+			TEST_CHECK(!ec);
+			first_addresses = addresses;
+			first_complete = true;
+		});
+
+	auto const deadline = clock_type::now() + 5s;
+	while (!first_complete && clock_type::now() < deadline)
+	{
+		if (io_context.stopped())
+			io_context.restart();
+		io_context.run_one_until(deadline);
+	}
+	TEST_CHECK(first_complete);
+	TEST_CHECK(!first_addresses.empty());
+	if (!first_complete || first_addresses.empty())
+		return;
+
+	bool cache_complete = false;
+	std::vector<address> cached_addresses;
+	error_code cache_error;
+	ses._resolver.async_resolve("localhost",
+		aux::resolver_interface::cache_only,
+		[&](error_code const& ec, std::vector<address> const& addresses) {
+			cache_error = ec;
+			cached_addresses = addresses;
+			cache_complete = true;
+		});
+	while (!cache_complete && clock_type::now() < deadline + 1s)
+	{
+		if (io_context.stopped())
+			io_context.restart();
+		io_context.run_one_until(deadline + 1s);
+	}
+	TEST_CHECK(cache_complete);
+	TEST_CHECK(!cache_error);
+	TEST_EQUAL(cached_addresses.size(), first_addresses.size());
+	for (std::size_t i = 0; i < cached_addresses.size(); ++i)
+		TEST_EQUAL(cached_addresses[i], first_addresses[i]);
+}
+
+
+void test_ice_server_resolved_once_for_offer_batch()
+{
+	recording_session_mock ses(io_context);
+	aux::torrent tor(ses,
+		false,
+		parse_magnet_uri("magnet:?xt=urn:btih:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
+	ses.mutable_settings().set_str(settings_pack::webtorrent_stun_server, "stun:localhost:3478");
+
+	std::shared_ptr<rtc_signaling> sig;
+	auto const num_offers = 10;
+	auto offers_handler = [&](error_code const& ec, std::vector<rtc_offer> const& offers) {
+		TEST_CHECK(!ec);
+		TEST_EQUAL(int(offers.size()), num_offers);
+		success = true;
+	};
+
+	sig = std::make_shared<rtc_signaling>(io_context, &tor, [](rtc_stream_init) {});
+	sig->generate_offers(num_offers, offers_handler);
+	run_test();
+
+	// All offers in this signaling session share one ICE-server lookup.
+	TEST_EQUAL(ses.resolver.num_lookups, 1);
+
+	// The resolver callback is independent of ICE gathering completion.
+	auto const resolver_deadline = clock_type::now() + 5s;
+	while (ses.resolver.resolved_addresses.empty() && clock_type::now() < resolver_deadline)
+	{
+		if (io_context.stopped())
+			io_context.restart();
+		io_context.run_one_until(resolver_deadline);
+	}
+	TEST_CHECK(!ses.resolver.resolved_addresses.empty());
+
+	// A subsequent batch is created after resolution has completed. Its
+	// PeerConnections must receive the cached numeric ICE server.
+	auto second_offers_handler = [&](error_code const& ec, std::vector<rtc_offer> const& offers) {
+		TEST_CHECK(!ec);
+		TEST_EQUAL(int(offers.size()), 1);
+		success = true;
+	};
+	sig->generate_offers(1, second_offers_handler);
+	run_test();
+	TEST_EQUAL(ses.resolver.num_lookups, 1);
+
+	// Verify the same configuration builder used by create_connection() passes
+	// the resolver's numeric addresses and port to each PeerConnection.
+	std::vector<std::string> resolved_hosts;
+	for (auto const& addr : ses.resolver.resolved_addresses)
+		resolved_hosts.push_back(addr.to_string());
+
+	rtc::IceServer parsed_server("stun:localhost:3478");
+	auto resolved_servers = aux::make_resolved_ice_servers(parsed_server, resolved_hosts);
+	auto const config = aux::make_rtc_configuration(resolved_servers);
+	TEST_EQUAL(config.iceServers.size(), resolved_hosts.size());
+	for (std::size_t i = 0; i < resolved_hosts.size(); ++i)
+	{
+		TEST_EQUAL(config.iceServers[i].hostname, resolved_hosts[i]);
+		TEST_EQUAL(config.iceServers[i].port, 3478);
+		TEST_CHECK(config.iceServers[i].type == rtc::IceServer::Type::Stun);
+	}
+	sig->close();
+}
+
+void test_ice_server_hostname_resolution()
+{
+	// The default setting historically omits the stun: scheme.
+	test_stun_uri("localhost:3478?transport=udp");
+	test_stun_uri("stun:localhost:3478?transport=udp");
+	test_stun_uri("stun:localhost:3478?transport=tcp");
+	test_stun_uri("turn:user:password@localhost:3478?transport=udp");
+}
+
+void test_ice_server_ipv6_literal() { test_stun_uri("stun:[::1]:3478?transport=udp"); }
+
+void test_turns_bypasses_dns_cache()
+{
+	recording_session_mock ses(io_context);
+	aux::torrent tor(ses,
+		false,
+		parse_magnet_uri("magnet:?xt=urn:btih:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
+	ses.mutable_settings().set_str(settings_pack::webtorrent_stun_server, "turns:localhost:5349");
+
+	auto sig = std::make_shared<rtc_signaling>(io_context, &tor, [](rtc_stream_init) {});
+	sig->generate_offers(1, [&](error_code const& ec, std::vector<rtc_offer> const& offers) {
+		TEST_CHECK(!ec);
+		TEST_EQUAL(int(offers.size()), 1);
+		success = true;
+	});
+	run_test();
+
+	// TURNS is passed to the RTC backend unchanged, without using the
+	// session DNS resolver (which would discard the hostname needed for TLS).
+	TEST_EQUAL(ses.resolver.num_lookups, 0);
+	rtc::IceServer turns_server("turns:localhost:5349");
+	auto const config = aux::make_rtc_configuration({turns_server});
+	TEST_EQUAL(config.iceServers.size(), 1);
+	TEST_EQUAL(config.iceServers.front().hostname, "localhost");
+	TEST_EQUAL(config.iceServers.front().port, 5349);
+	TEST_CHECK(config.iceServers.front().type == rtc::IceServer::Type::Turn);
+	TEST_CHECK(config.iceServers.front().relayType == rtc::IceServer::RelayType::TurnTls);
+	sig->close();
+}
+
 void test_connectivity()
 {
 	time_point const start_time = clock_type::now();
@@ -148,6 +375,7 @@ void test_connectivity()
 
 	session_mock ses2(io_context);
 	aux::torrent tor2(ses2, false, parse_magnet_uri("magnet:?xt=urn:btih:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
+	ses2.mutable_settings().set_int(settings_pack::max_webtorrent_offers, 1);
 
 	std::shared_ptr<rtc_signaling> sig1, sig2;
 	rtc_stream_init init1, init2;
@@ -169,10 +397,26 @@ void test_connectivity()
 		if (offers.empty()) return;
 
 		rtc_offer offer = offers[0];
-		offer.answer_callback = answer_callback;
+		auto answer_count = std::make_shared<int>(0);
+		offer.answer_callback = [&, answer_count](peer_id const& pid, rtc_answer const& answer) {
+			++*answer_count;
+			TEST_EQUAL(*answer_count, 1);
+			answer_callback(pid, answer);
+		};
 
-		std::cout << "Signaling 2: Processing the offer" << std::endl;
-		sig2->process_offer(offer);
+		std::cout << "Signaling 2: Rejecting malformed offer before processing the valid offer"
+				  << std::endl;
+		rtc_offer malformed_offer = offer;
+		malformed_offer.id[0] ^= 1;
+		malformed_offer.sdp = "invalid";
+		sig2->process_offer(malformed_offer);
+
+		boost::asio::post(io_context, [sig2, offer]() {
+			std::cout << "Signaling 2: Processing the offer twice (duplicate must be ignored)"
+					  << std::endl;
+			sig2->process_offer(offer);
+			sig2->process_offer(offer);
+		});
 	};
 
 	auto handler1 = [&](rtc_stream_init init) {
@@ -443,6 +687,14 @@ void test_write_exact_chunk_boundary()
 
 TORRENT_TEST(parse_endpoint) { test_parse_endpoint(); }
 TORRENT_TEST(signaling_offers) { test_offers(); }
+TORRENT_TEST(signaling_ice_server_resolver_cache) { test_ice_server_resolver_cache(); }
+TORRENT_TEST(signaling_ice_server_hostname_resolution) { test_ice_server_hostname_resolution(); }
+TORRENT_TEST(signaling_ice_server_resolved_once_for_offer_batch)
+{
+	test_ice_server_resolved_once_for_offer_batch();
+}
+TORRENT_TEST(signaling_ice_server_ipv6_literal) { test_ice_server_ipv6_literal(); }
+TORRENT_TEST(signaling_turns_bypasses_dns_cache) { test_turns_bypasses_dns_cache(); }
 TORRENT_TEST(signaling_connectivity) { test_connectivity(); }
 TORRENT_TEST(signaling_stream) { test_stream(); }
 TORRENT_TEST(write_exact_chunk_boundary) { test_write_exact_chunk_boundary(); }

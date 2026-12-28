@@ -38,6 +38,8 @@ see LICENSE file.
 namespace rtc {
 	class PeerConnection;
 	class DataChannel;
+	struct Configuration;
+	struct IceServer;
 }
 
 namespace libtorrent {
@@ -48,6 +50,12 @@ struct torrent;
 namespace aux {
 
 struct rtc_stream_init;
+
+// Build the configuration passed to each libdatachannel PeerConnection.
+TORRENT_EXTRA_EXPORT std::vector<rtc::IceServer> make_resolved_ice_servers(
+	rtc::IceServer const& server, std::vector<std::string> const& hosts);
+TORRENT_EXTRA_EXPORT rtc::Configuration make_rtc_configuration(
+	std::vector<rtc::IceServer> const& servers);
 
 constexpr int RTC_OFFER_ID_LEN = 20;
 constexpr std::size_t RTC_MAX_SDP_SIZE = 64 * 1024;
@@ -130,6 +138,9 @@ private:
 
 	rtc_offer_id generate_offer_id() const;
 
+	struct ice_server_config;
+	void refresh_ice_servers();
+	void schedule_ice_server_refresh();
 	connection& create_connection(rtc_offer_id const& offer_id, description_handler handler);
 	void on_generated_offer(error_code const& ec, rtc_offer offer);
 	void on_generated_answer(error_code const& ec, rtc_answer answer, rtc_offer offer);
@@ -138,6 +149,8 @@ private:
 	io_context& m_io_context;
 	torrent* m_torrent;
 	rtc_stream_handler m_rtc_stream_handler;
+	std::shared_ptr<ice_server_config> m_ice_servers;
+	deadline_timer m_ice_server_refresh_timer;
 
 	std::unordered_map<rtc_offer_id, connection, boost::hash<rtc_offer_id>> m_connections;
 	int m_num_incoming_connections = 0;
