@@ -52,6 +52,8 @@ namespace aux {
 struct rtc_stream_init;
 
 // Build the configuration passed to each libdatachannel PeerConnection.
+TORRENT_EXTRA_EXPORT std::vector<rtc::IceServer> make_resolved_ice_servers(
+	rtc::IceServer const& server, std::vector<std::string> const& hosts);
 TORRENT_EXTRA_EXPORT rtc::Configuration make_rtc_configuration(
 	std::vector<rtc::IceServer> const& servers);
 
