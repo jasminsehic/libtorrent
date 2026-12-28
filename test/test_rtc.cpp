@@ -336,7 +336,7 @@ void test_ice_server_hostname_resolution()
 
 void test_ice_server_ipv6_literal() { test_stun_uri("stun:[::1]:3478?transport=udp"); }
 
-void test_turns_ignored()
+void test_turns_bypasses_dns_cache()
 {
 	recording_session_mock ses(io_context);
 	aux::torrent tor(ses,
@@ -352,9 +352,16 @@ void test_turns_ignored()
 	});
 	run_test();
 
-	// The selected libjuice backend does not support TURN over TLS, so it
-	// must not be passed to the RTC backend or resolved locally.
+	// TURNS is passed to the RTC backend unchanged, without using the
+	// session DNS resolver (which would discard the hostname needed for TLS).
 	TEST_EQUAL(ses.resolver.num_lookups, 0);
+	rtc::IceServer turns_server("turns:localhost:5349");
+	auto const config = aux::make_rtc_configuration({turns_server});
+	TEST_EQUAL(config.iceServers.size(), 1);
+	TEST_EQUAL(config.iceServers.front().hostname, "localhost");
+	TEST_EQUAL(config.iceServers.front().port, 5349);
+	TEST_CHECK(config.iceServers.front().type == rtc::IceServer::Type::Turn);
+	TEST_CHECK(config.iceServers.front().relayType == rtc::IceServer::RelayType::TurnTls);
 	sig->close();
 }
 
@@ -686,7 +693,7 @@ TORRENT_TEST(signaling_ice_server_resolved_once_for_offer_batch)
 	test_ice_server_resolved_once_for_offer_batch();
 }
 TORRENT_TEST(signaling_ice_server_ipv6_literal) { test_ice_server_ipv6_literal(); }
-TORRENT_TEST(signaling_turns_ignored) { test_turns_ignored(); }
+TORRENT_TEST(signaling_turns_bypasses_dns_cache) { test_turns_bypasses_dns_cache(); }
 TORRENT_TEST(signaling_connectivity) { test_connectivity(); }
 TORRENT_TEST(signaling_stream) { test_stream(); }
 TORRENT_TEST(write_exact_chunk_boundary) { test_write_exact_chunk_boundary(); }
